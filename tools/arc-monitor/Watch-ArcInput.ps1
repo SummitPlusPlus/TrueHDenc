@@ -110,8 +110,21 @@ if (-not $Ip) {
     if ($bars.Count -eq 0) {
         throw "No soundbar found. Run again with -Ip <address> (Sonos app: Settings > System > About My System)."
     }
-    $Ip = $bars[0].Ip
-    Write-Host ("Using {0} ({1}, {2})" -f $bars[0].Ip, $bars[0].Model, $bars[0].Room)
+    $pick = $bars[0]
+    if ($bars.Count -gt 1) {
+        # Several soundbars: offer a choice, with an Arc as the default.
+        $default = @($bars | Where-Object { $_.Model -match "Arc" })
+        $defIndex = if ($default.Count -gt 0) { [array]::IndexOf($bars, $default[0]) } else { 0 }
+        for ($i = 0; $i -lt $bars.Count; $i++) {
+            Write-Host ("  [{0}] {1,-15} {2} ({3})" -f ($i + 1), $bars[$i].Ip, $bars[$i].Model, $bars[$i].Room)
+        }
+        $answer = Read-Host ("Which soundbar? Enter for [{0}]" -f ($defIndex + 1))
+        $n = 0
+        if ([int]::TryParse($answer, [ref]$n) -and $n -ge 1 -and $n -le $bars.Count) { $pick = $bars[$n - 1] }
+        else { $pick = $bars[$defIndex] }
+    }
+    $Ip = $pick.Ip
+    Write-Host ("Using {0} ({1}, {2})" -f $pick.Ip, $pick.Model, $pick.Room)
 }
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null

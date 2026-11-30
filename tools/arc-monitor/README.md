@@ -10,7 +10,8 @@ Runs on Windows PowerShell 5.1 (built into Windows); nothing to install.
 ## Use
 
 1. Copy this folder to the HTPC.
-2. Double-click `Watch-ArcInput.bat`. It finds the soundbar by itself (SSDP); if it
+2. Double-click `Watch-ArcInput.bat`. It finds the soundbar by itself (SSDP) and asks
+   which one to use when there are several (an Arc is the default); if it
    can't, run `Watch-ArcInput.bat -Ip <address>` (Sonos app: Settings > System >
    About My System).
 3. Play the test clips in Plex HTPC as usual. Press Ctrl+C when done.
