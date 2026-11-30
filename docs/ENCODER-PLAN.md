@@ -1,0 +1,411 @@
+# Build plan: our own Rust TrueHD encoder
+
+**Status: proposed 2026-11-30, waiting for Chris's GO. Nothing here is built yet.**
+
+Chris chose option B on 2026-11-30: write our own TrueHD encoder in Rust instead of
+extending hz-mlp or patching FFmpeg. This file is the working copy of the plan for
+the threads that build it. The version Chris reads is the document
+[Build plan: our own Rust TrueHD encoder](https://claude.ai/artifact/EjtqqNaU29T7tECSAnD83o);
+keep the two in step when either changes.
+
+## In short
+
+We write the encoder as a Rust library called `thdenc`, in ten steps. Each step is
+one short thread with a gate that can be measured, and the next step starts only
+when that gate is met.
+
+- **Done means:** `tools/thdcheck` returns PASS with no warning on every stream we
+  write, every presentation (2.0, 5.1, 7.1) decodes identically in three decoders,
+  and the Arc Ultra plays our 7.1 as Dolby TrueHD 7.1 without dropouts.
+- **Estimate:** 6 to 10 hours of agent work, 3.5 to 6 of them on Fable 5.2
+  (roughly 22 to 38 % of Chris's weekly Fable limit). One data point stands behind
+  it, see [Budget](#budget).
+- **Chris:** one GO, and two listening tests of about 15 minutes (an early one
+  after step 4, Arc test 3 after step 8).
+- **Change to `docs/PLAN.md`:** FFmpeg stays unpatched and only decodes and muxes.
+  The app links the encoder as a library instead of calling a patched ffmpeg.
+
+## What we start from
+
+Measured in this repo or on the Arc; details in `docs/research/`.
+
+| Fact | Source |
+|---|---|
+| The Arc builds its presentation from `substream_info`. Dolby's own 7.1 with only that byte set to 0x3C is silent. 7.1 needs three substreams and 0x7C. | Arc test 2, clips D0 and D1 (`arc-test-2.md`) |
+| Dolby's 7.1 layout: substream 0 carries a stereo fold (sync 0x31EA), substream 1 adds channels 2 to 5 for 5.1 (0x31EB), substream 2 adds channels 6 and 7 for 7.1 (0x31EB). Folds are built with primitive matrices. Major sync every 128 access units, at most 2 blocks per segment. | Dolby 7.1 reference, `phase1-findings.md`, `strict-checker.md` |
+| Dolby's arrival schedule is an exact formula; all 71,935 access units of both references follow it. | `strict-checker.md` §1 |
+| One decode fault (`huff_lsbs` above `max_lsbs`) is enough for dropouts on the Arc. | Arc test 2 clip B2, `strict-checker.md` §2 |
+| `thdcheck` decodes every presentation and tests about 70 rules. Both Dolby references pass clean; every clip that was silent or dropped out fails. | `tools/thdcheck/README.md` |
+| Dolby's streams can be entered at every restart point, so no filter may run across a restart. | `strict-checker.md` §6 |
+
+Not settled, and treated as open:
+
+- **How Dolby's encoder picks the peak rate.** Swift_TrueHD and harlettizer report
+  "the lowest peak that keeps the delay within 75 ms" (3,600 samples at 48 kHz).
+  Our references are excerpts and can neither confirm nor refute it.
+- **How a Dolby stream starts and ends.** Both references are cut from one minute
+  into their titles. harlettizer's notes say its Dolby reference starts with a
+  reserve of 60 samples; not checked by us.
+- **How close to Dolby's size we get with folds.** hz-mlp's notes
+  (`docs/mlp.md` at commit `d3eceec`) report 1.0035 × a Dolby stream without folds
+  and 6 to 11 % more with folds, on an Atmos programme. Not measured by us; step 0
+  measures our own baseline.
+
+Two traps for the folds, from hz-mlp's notes:
+
+- A fold can push stored samples past 24 bits on loud material; a decoder then
+  refuses the stream. hz-mlp writes such programmes without folds. We must always
+  carry folds (`fold.not-a-downmix`), so the headroom has to be designed in.
+  Dolby's 7.1 reference shows scale factors of about 1.78 in its 5.1 rows
+  (`tests/reference/sample_7.1_TrueHD.inspect.txt`), which we read as headroom
+  for the folds. Step 3 has to confirm that reading.
+- FFmpeg's decoder reads at most 8 matrices per substream under 0x31EA and
+  0x31EB. Dolby's reference stays within it (2, 6 and 5 matrices).
+
+## Design
+
+A Rust library with no runtime dependencies, plus a small command-line program
+for tests and Arc kits. The checker stays a separate program that shares no code
+with the encoder, so it remains an independent judge.
+
+| Path | What it is |
+|---|---|
+| `encoder/thdenc/` | The encoder library. The app links it. |
+| `encoder/thdenc-cli/` | `thdenc`: WAV or raw PCM in, `.thd` out. Used by the harness and for Arc clips. |
+| `tools/thdcheck/` | Unchanged. The encoder's tests call it as a library and require PASS. |
+| `tests/harness.py` | Gets `thdenc` as an encoder, the `thdcheck` verdict per stream, and a comparison of every presentation across decoders. |
+| `encoder/PROVENANCE.md` | Per module, the sources it was written from. |
+
+### License: Apache-2.0 (recommended, Chris to confirm with the GO)
+
+- Lets us reuse code from truehdd (Apache-2.0) with credit in a `NOTICE` file.
+- Carries an explicit patent grant from contributors, which MIT does not.
+- Leaves the app free to stay private or be published later under any license.
+  Slint's royalty-free license and FFmpeg run as a separate program both fit.
+
+The price: we may never copy code from hz-mlp or subwoofa (GPL-3) or from FFmpeg
+(LGPL). This is a reading of the licenses, not legal advice.
+
+### Clean-room rules
+
+- **May be copied or adapted:** Dolby's two public documents, the 1999 AES paper
+  (`/mnt/project-files/research/truehd-specs/`), our own research notes,
+  `thdcheck`, and truehdd with attribution.
+- **May be run, never copied:** hz-mlp, subwoofa and FFmpeg. They are decoders to
+  test against and encoders to compare sizes with.
+- **Encoder threads do not open the source code** of FFmpeg's `mlpenc.c`, hz-mlp
+  or subwoofa. Their published notes may be read for facts. If a fact exists only
+  in that code, a separate research thread writes it down in our own words in
+  `docs/research/` first.
+- Every encoder pull request names its sources in `encoder/PROVENANCE.md`.
+
+### How it plugs into the app
+
+1. The bundled, unpatched ffmpeg decodes the source track to raw PCM on a pipe.
+2. The app feeds that PCM into `thdenc` on a worker thread. The encoder writes
+   access units to a temporary `.thd` file and reports samples done out of the
+   total, which drives the progress bar.
+3. Stop sets a cancel flag. The encoder checks it once per restart interval
+   (about 0.1 s of audio), stops and deletes the temporary file.
+4. When the audio ends, the encoder computes Dolby's arrival schedule backwards
+   over the whole stream and stamps `input_timing`, the check nibble,
+   `peak_data_rate` and the major sync CRC into the file. Two phases are needed
+   because each unit's arrival time depends on the units after it and the peak is
+   a property of the whole stream. The stamped fields have a fixed size.
+5. ffmpeg muxes the `.thd` into the new MKV next to the copied original streams.
+6. Proposed for the app plan: the app runs `thdcheck` on the new track and
+   reports an error unless it says PASS.
+
+Sketch of the library call, fixed in step 1:
+
+```rust
+let mut enc = thdenc::Encoder::new(Config { layout, sample_rate, bit_depth, threads }, file)?;
+enc.on_progress(|done, total| { /* progress bar */ });
+enc.write(&pcm)?;              // returns Err(Cancelled) once the cancel flag is set
+let summary = enc.finish()?;   // schedules, stamps, returns size, peak rate, FIFO figures
+```
+
+## The steps
+
+Each step runs in its own new thread with one pull request, merged by the thread
+itself once its gate is met. Order: 0 → 1 → 2 → 3 → 4, then 5 and 6 side by side
+(both start from step 4), then 7 → 8 → 9. Fable 5.2 at high effort is used for
+steps 1 to 5, where a mistake costs every later step. The rest runs on Opus 5.5.
+
+### Step 0: Test bench and skeleton (Opus 5.5, medium)
+
+- Cargo workspace, an empty `thdenc` library and command-line program, `LICENSE`,
+  `NOTICE`, `PROVENANCE.md`.
+- Harness: `thdenc` as an encoder, the `thdcheck` verdict on every stream, and
+  every presentation decoded in FFmpeg, truehdd and `thdcheck` and compared.
+  truehdd moves to its current release (0.7.2 at the time of writing; the harness
+  pins 0.6.3).
+- Test corpus: the existing generator, plus stress cases (all channels at full
+  scale in phase, full-scale noise, digital silence, silence followed by a burst,
+  16-bit audio in a 24-bit track, lengths that are not a whole number of access
+  units) and real audio (the PCM of Dolby's 7.1 reference and of the DTS-HD MA
+  clips).
+- Size baseline: Dolby's own bytes for the 7.1 reference next to hz-mlp and
+  FFmpeg on the same audio, in `docs/research/`. Later steps are measured
+  against this number.
+- CI on GitHub Actions: tests on Linux and a Windows build check. This is the
+  project's first full test suite, so the thread asks Chris once where long runs
+  should go.
+- Try hz-mlp's test-tree decoder as a fourth decoder, if it builds as a
+  standalone tool with little work.
+- Clean-up: 10 Python wheel files (`*.whl`) were committed to the repo root with
+  the Arc runner (commit `c7eb46a`). Remove them once it is confirmed nothing
+  uses them.
+
+**Gate:** the harness reproduces the phase 1 results for the existing encoders
+with the new checks on, both Dolby references pass, and CI is green.
+
+### Step 1: Bitstream core (Fable 5.2, high)
+
+- Bit writer, and writers for the access unit, major sync, substream directory,
+  restart header, block and end-of-stream marker, with every check word: CRCs,
+  parity, lossless check, high-resolution timing field.
+- Stream start and a partial last frame.
+- Mono and stereo in one substream, with prediction off and plain coding.
+- A fixed 40-sample arrival schedule as a legal placeholder until step 6.
+- The library interface with progress and cancel, so the app's contract exists
+  from the first day.
+
+**Gate:** every mono and stereo case decodes to the input bit for bit in FFmpeg,
+truehdd and `thdcheck`. `thdcheck` reports no error, and its only warnings are
+`timing.dee-schedule` and `timing.peak-mismatch`, which step 6 removes.
+`truehdd verify` reports nothing.
+
+### Step 2: Lossless coding (Fable 5.2, high)
+
+- FIR and IIR prediction: filter design, coefficient quantisation, and a state
+  reset at every restart.
+- The three Huffman code books with LSB coding and offset, and removal of unused
+  low bits.
+- `max_lsbs`, `max_shift` and `max_bits` that cover the whole restart interval
+  (the fault that made clip B2 drop out).
+- Parameters chosen by their exact cost in bits.
+
+**Gate:** lossless in all three decoders on mono and stereo, no `thdcheck`
+error. On real audio our streams are no larger than FFmpeg's encoder writes for
+the same input, and the thread reports how far we are from hz-mlp.
+
+### Step 3: 5.1 with a real stereo fold (Fable 5.2, high)
+
+- Two substreams, both matrix syntaxes (0x31EA and 0x31EB), the channel
+  assignment as a permutation.
+- A cascade of primitive matrices that stores a real stereo downmix in channels
+  0 and 1 and restores the 5.1 exactly.
+- A headroom design that fits 24 bits for any input, so the folds are never
+  dropped.
+- A lossless check per presentation, `substream_info` 0x3C, at most 8 matrices
+  per substream.
+
+**Gate:** 5.1 is bit-exact at 6 channels in three decoders. The stereo
+presentation is identical in all three, passes its own lossless checks and
+matches our reference downmix to the precision of the matrix coefficients, with
+the figure reported. The loudest stress case encodes with its folds. No
+`fold.not-a-downmix` warning.
+
+### Step 4: 7.1 in three substreams (Fable 5.2, high)
+
+- The third substream with channels 6 and 7, and `substream_info` 0x7C.
+- The 7.1 to 5.1 fold on top of the 5.1 to stereo fold.
+- The 8-channel assignment, and the conversion between the WAVE channel order
+  ffmpeg delivers (back pair before side pair) and TrueHD's order.
+- 7.1 at 96 kHz, and a refusal of 7.1 above 96 kHz.
+
+**Gate:** 7.1 is bit-exact at 8 channels in three decoders. The 5.1 and stereo
+presentations are identical across decoders and equal to our reference
+downmixes. Every layout rule of `thdcheck` passes. The structure matches Dolby's
+reference: substreams, sync words, channel ranges, channel assignment.
+
+**Early Arc check (recommended):** from here a 7.1 clip has the right layout
+with placeholder timing. Arc test 2 showed that such timing plays (clip E). A
+15-minute listen finds a basic problem before steps 5 to 8 are spent. Work goes
+on while Chris tests.
+
+### Step 5: Block search and size (Fable 5.2, high; a second thread if the gate is missed)
+
+- Decorrelation of the stored channels inside the folds.
+- Splitting an access unit into blocks, at most 2 per segment as Dolby does.
+- The cost of a parameter change spread over the restart interval, and more
+  filter candidates.
+- Restart intervals encoded on several CPU cores, with byte-identical output.
+
+**Gate:** on the PCM of Dolby's 7.1 reference, our stream with folds is at most
+1.05 × Dolby's size, aiming for 1.00. It is never larger than hz-mlp or FFmpeg
+where those can encode the same case. Speed: at least 12 × real time for 7.1 at
+48 kHz on 8 threads (a 2-hour film in 10 minutes). Both numbers are targets
+chosen for this plan, not known to be reachable. If the size gate is still
+missed after a second thread, Chris gets the measured gap and decides.
+
+### Step 6: Dolby timing, buffer model and metadata (Opus 5.5, high; can run next to step 5)
+
+- Two-phase stamping, with the arrival schedule computed backwards as Dolby's
+  encoder does (`strict-checker.md` §1).
+- The peak rate chosen as the lowest that keeps the delay within 75 ms. This is
+  the unconfirmed part; the code and notes say so.
+- The buffer model per presentation (30,000, 90,000 and 120,000 bytes), the
+  18 Mbit/s limit and the 8,190-byte limit per access unit. Audio that cannot
+  fit is refused with a clear message.
+- A major sync every 128 access units, the high-resolution timing field, the
+  end-of-stream marker.
+- `channel_meaning` values as Dolby writes them: dialogue level 31 (no level
+  change) and modifiers that describe the folds we really carry.
+- No DRC words. Dolby's encoder derives them from a compression profile, and we
+  would have to invent them. Without them a decoder applies none. This is a
+  deliberate difference from Dolby's streams; `thdcheck` does not ask for them.
+
+**Gate:** `thdcheck` PASS with no warning on the whole corpus, including a
+2-hour stream assembled from the real clips. `truehdd verify` conformant with no
+warning. FFmpeg's MAT packer (`spdifenc`) raises no warning. The buffer figures
+are reported next to Dolby's.
+
+### Step 7: Other layouts, sample rates and hardening (Opus 5.5, high)
+
+- Every layout from mono to 7.1 that Dolby's channel-assignment tables can
+  describe. Each one is either supported with a test or refused with a clear
+  message.
+- 44.1 to 192 kHz with the Blu-ray limits, and 16, 20 and 24-bit.
+- Round-trip tests on random input and long soak runs in CI, error types,
+  interface freeze and its documentation.
+
+**Gate:** in the full harness matrix every supported case is lossless at every
+presentation in three decoders, gets PASS with no warning from `thdcheck` and is
+clean in `truehdd verify`. Every unsupported case is refused.
+`docs/CONVERSIONS.md` is updated.
+
+### Step 8: Windows build and Arc test 3 kit (Opus 5.5, medium)
+
+- `thdenc.exe` for Windows x64, built in CI and published as a zip.
+- Arc test 3 kit, all encoded by us: 7.1 and 5.1 speaker-identification clips
+  with a matching picture (the kit flaw of test 2), a real 7.1 film excerpt
+  converted from DTS-HD MA, a clip of at least 10 minutes to listen for
+  dropouts, and Dolby's reference as the control. The runner logs what the Arc
+  reports, as in test 2.
+
+**Gate:** the Windows build writes byte-identical streams to the Linux build on
+the corpus. Every kit clip gets PASS from `thdcheck` and packs into MAT without
+a warning.
+
+### Step 9: Arc test 3 and close-out (Chris, about 15 minutes; the step 8 thread evaluates)
+
+**Pass:** the Sonos app shows Dolby TrueHD 7.1 (and 5.1), each speaker is in the
+right place, and the long clip has no dropout. TrueHD 7.1 then becomes ✅ in
+`docs/CONVERSIONS.md`, and `docs/TODO.md` and the research notes are updated.
+
+**Fail:** the stream then differs from Dolby's only in ways we can list, and
+they are isolated one per clip as in test 2. FLAC for 7.1 stays the fallback
+only if a checker-clean stream still fails after that.
+
+Building the encoder into the app is not a step here. It belongs to the app
+build and uses the interface from step 1, frozen in step 7.
+
+## How each stream is checked
+
+| Check | Tool | What it shows |
+|---|---|---|
+| Lossless at the widest presentation | FFmpeg n9.1, truehdd, `thdcheck` | The decoded PCM equals the input bit for bit, in three decoders |
+| 2.0 and 5.1 presentations | The same three, each asked for that presentation | All three decode the same PCM, each presentation passes its own lossless check words, and it equals our reference downmix |
+| Strict conformance | `thdcheck` | PASS with no warning: layout, sync words, limits, Dolby's schedule, real folds, clean restart points |
+| Second opinion | `truehdd verify` | Buffer caps, high-resolution timing, disc rules, DRC framing |
+| HDMI packing | FFmpeg `spdifenc` | The stream packs into MAT for passthrough without a warning |
+| Size | Harness | Bytes against Dolby's own stream for the same audio, and against hz-mlp and FFmpeg |
+| Same bytes everywhere | CI | Linux and Windows builds, 1 thread and 8 threads, all write identical streams |
+| Hardware | Arc Ultra | The only decoder made by Dolby that we have |
+
+The third decoder is `thdcheck`. It is our own code, written apart from the
+encoder, and it already matches FFmpeg and truehdd on Dolby's references. All
+three were written from the same public knowledge, so they are independent code,
+not independent knowledge. The Arc is the only judge with Dolby's own knowledge,
+which is why the early Arc check is recommended.
+
+## Budget
+
+The only data point is the checker thread: estimated at 4 to 6 hours, done in
+about 40 minutes on Fable 5.2 at high effort, for 4 % of Chris's weekly Fable
+limit, so about 6 % per hour of Fable work. Scaling the old 30 to 50 hours for
+option B the same way gives 4 to 8 hours. The step-by-step sum comes out higher
+and is the figure used, because encoder work loops through measuring and tuning
+more often than a checker does. All of it is an estimate.
+
+| Step | Model, effort | Work time | Share of weekly Fable limit |
+|---|---|---|---|
+| 0 Test bench and skeleton | Opus 5.5, medium | 30 to 45 min | none |
+| 1 Bitstream core | Fable 5.2, high | 40 to 60 min | 4 to 6 % |
+| 2 Lossless coding | Fable 5.2, high | 40 to 60 min | 4 to 6 % |
+| 3 5.1 with stereo fold | Fable 5.2, high | 45 to 75 min | 4.5 to 7.5 % |
+| 4 7.1 in three substreams | Fable 5.2, high | 30 to 60 min | 3 to 6 % |
+| 5 Block search and size | Fable 5.2, high | 60 to 120 min | 6 to 12 % |
+| 6 Timing, buffer, metadata | Opus 5.5, high | 40 to 60 min | none |
+| 7 Layouts, rates, hardening | Opus 5.5, high | 45 to 75 min | none |
+| 8 and 9 Windows build, Arc test 3 | Opus 5.5, medium | 30 to 45 min | none |
+| **Total** | | **6 to 10 hours** | **22 to 38 %** |
+
+- There is no data point for Opus 5.5 yet. Step 0 reports what it used, and the
+  estimate is corrected with real numbers after every step. Each thread records
+  its work time here when it finishes.
+- A missed gate adds one thread, typically 30 to 60 minutes.
+- Every step is merged when it is done, so the chain can pause between any two
+  steps without losing work if a limit runs low.
+- Cheaper option, labelled as such: steps 1 and 2 on Opus 5.5 at high effort
+  would cut the Fable share by about a third. Not recommended, because
+  everything else stands on those two steps.
+
+## How the work runs
+
+Chris talks to one place, the project chat. It starts each step's thread when
+the previous gate is met and reports in one line what was finished, with the
+measured numbers and the running total against this estimate.
+
+- Each thread does one step: it reads this plan and the research notes, builds
+  the step, opens one pull request and merges it itself once the gate is met.
+- Each thread leaves its knowledge in the repo: findings in `docs/research/`,
+  the finished item ticked in `docs/TODO.md`, `docs/CONVERSIONS.md` updated
+  whenever a mark changes, and the step's status and work time recorded in this
+  file.
+- Chris is asked only when a gate is missed twice, a decision would change the
+  goal, or an Arc test is due.
+- Threads stay short. A thread that grows beyond its step hands the rest to a
+  new one.
+
+## Risks
+
+| Risk | Why it is real | What the plan does |
+|---|---|---|
+| All software decoders share the same reverse-engineered knowledge | No public spec covers the block syntax | Early Arc check after step 4, Arc test 3 at the end |
+| Folds overflow 24 bits on loud audio | hz-mlp drops its folds on such material | Headroom is designed in step 3, and the loudest stress case is part of that gate |
+| Our streams stay larger than Dolby's | hz-mlp pays 6 to 11 % for folds | Gate at 1.05 × Dolby's size, one more thread if missed, then Chris decides with the measured gap |
+| The peak-rate rule is wrong | Reported by two projects, not confirmed by us | `thdcheck` tests the schedule and that the peak is held. A complete Dolby stream would confirm it |
+| Stream start or end differs from Dolby's | Our references are cut from one minute in | Follow Dolby's 2018 text and what the decoders accept. The long Arc clip is played from its first to its last second |
+| A checker-clean stream still fails on the Arc | Hardware is the only real judge | Differences from Dolby's stream are isolated one per clip, as in test 2. FLAC for 7.1 is the last fallback |
+| The Fable limit runs low mid-chain | The estimate is 22 to 38 % of a week | Every step is merged on its own, so the chain pauses between steps without loss |
+
+## What Chris is asked for
+
+1. **GO**, for the whole chain (recommended) or step by step, and a yes or no on
+   Apache-2.0.
+2. **Two listening tests** of about 15 minutes each: the early check after step
+   4 and Arc test 3 after step 8.
+3. **If available, not required to start:** a complete Dolby TrueHD 7.1 track
+   without Atmos, or only its first and last minute, and a TrueHD track in 5.1
+   or at 96 kHz. They would settle the open points about the peak rate and how
+   a stream starts and ends.
+
+## Step log
+
+Threads fill this in as they finish.
+
+| Step | Status | Pull request | Work time | Gate result |
+|---|---|---|---|---|
+| 0 | not started | | | |
+| 1 | not started | | | |
+| 2 | not started | | | |
+| 3 | not started | | | |
+| 4 | not started | | | |
+| 5 | not started | | | |
+| 6 | not started | | | |
+| 7 | not started | | | |
+| 8 | not started | | | |
+| 9 | not started | | | |

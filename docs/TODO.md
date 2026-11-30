@@ -27,10 +27,12 @@ The project's open work. Tick an item off in the same PR that finishes it.
       (it decodes the 2ch and 6ch presentations too, which the harness does not check today).
 - [ ] Get a complete Dolby TrueHD stream (first and last second of a title): our references
       are cut from one minute in, so they show neither how Dolby starts nor ends a stream.
-- [ ] After test 2: choose the encoder base (extend hz-mlp as a separate GPL-3 program,
-      patch FFmpeg, or FLAC only for 7.1), then the encoder threads (high effort):
-      3-substream 0x7C layout with folds; Dolby metadata, DEE timing and limits;
-      Windows build; Arc test 3 with our own encoder.
+- [x] Choose the encoder base (Chris, 2026-11-30): our own Rust encoder, written clean-room.
+      Extending hz-mlp, patching FFmpeg and FLAC only were dropped (FLAC for 7.1 stays the
+      fallback if a checker-clean stream still fails on the Arc).
+- [ ] Build the encoder `thdenc` as laid out in `docs/ENCODER-PLAN.md` (steps 0 to 9, each
+      with its gate). Waiting for Chris's GO; nothing is built before it. Each step's thread
+      fills in the step log at the end of that file.
 - [x] Arc test runner `tools/arc-monitor/` (bundled mpv, logs Sonos `HTAudioIn`): worked on
       the HTPC 2026-11-30. Next kits need a video that matches the audio.
 
