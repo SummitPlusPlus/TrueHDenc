@@ -25,7 +25,7 @@ The project's open work. Tick an item off in the same PR that finishes it.
       patch FFmpeg, or FLAC only for 7.1), then the encoder threads (high effort):
       3-substream 0x7C layout with folds; Dolby metadata, DEE timing and limits;
       Windows build; Arc test 3 with our own encoder.
-- [ ] Arc input-format logger `tools/arc-monitor/` (Sonos `HTAudioIn` poll + mpv log):
+- [ ] Arc test runner `tools/arc-monitor/` (plays the clips with bundled mpv, logs Sonos `HTAudioIn`):
       written 2026-11-30, first run on the HTPC still to come.
 
 ## Build and release

@@ -1,22 +1,20 @@
 <#
 .SYNOPSIS
-  Logs the audio format a Sonos soundbar says it is receiving, while you play test clips.
+  Runs the Arc listening test: plays each test clip with mpv and logs what the Sonos
+  soundbar says it is receiving.
 
 .DESCRIPTION
-  Asks the soundbar over the local network (UPnP DeviceProperties.GetZoneInfo, field
-  HTAudioIn, port 1400) every half second and logs every change with a timestamp.
-  This is the format the soundbar itself reports, so it shows what arrived over HDMI/eARC
-  even when the soundbar stays silent.
+  The soundbar is asked over the local network every half second (UPnP
+  DeviceProperties.GetZoneInfo, field HTAudioIn, port 1400). That is the format the
+  soundbar itself reports, so it shows what arrived over HDMI/eARC even when it stays
+  silent. mpv's own log shows what the PC sent.
 
-  Mode 1 (default): just watch. Play the clips in Plex HTPC as usual; press Ctrl+C to stop.
-  Mode 2 (-Mpv and -ClipFolder): plays every .mkv in the folder with mpv (WASAPI exclusive,
-  TrueHD passthrough), writes one mpv log per clip, and marks each clip in the soundbar log.
-  Close Plex HTPC first in this mode, because exclusive mode allows only one player.
-
-  Output goes to a "logs" folder next to this script:
-    arc-input-<time>.log   every format change, plus clip markers
-    arc-input-<time>.csv   every sample
-    mpv-<clip>.log         (mode 2) mpv's own log: what the PC actually sent
+  Kit mode (default when "mpv\mpv.exe" and "clips\" sit next to this script):
+    plays every clip in clips\ in name order (WASAPI exclusive, TrueHD passthrough),
+    asks three short questions after each clip, and at the end packs all logs into one
+    zip next to the script to send back.
+  Watch mode (-WatchOnly, or no mpv/clips): only logs the soundbar while you play
+    something yourself, e.g. in Plex. Ctrl+C stops it.
 
   Code table from SoCo (soco/core.py, AUDIO_INPUT_FORMATS). Codes that table doesn't know
   are printed raw, with the layout and codec bytes split out (an inferred reading).
@@ -26,14 +24,15 @@
 .EXAMPLE
   .\Watch-ArcInput.ps1 -Ip 192.168.1.50
 .EXAMPLE
-  .\Watch-ArcInput.ps1 -Mpv "C:\mpv\mpv.exe" -ClipFolder "D:\arc-test-2"
+  .\Watch-ArcInput.ps1 -WatchOnly
 #>
 [CmdletBinding()]
 param(
     [string]$Ip,
     [double]$Interval = 0.5,
-    [string]$Mpv,
-    [string]$ClipFolder,
+    [string]$Mpv = (Join-Path $PSScriptRoot "mpv\mpv.exe"),
+    [string]$ClipFolder = (Join-Path $PSScriptRoot "clips"),
+    [switch]$WatchOnly,
     [string]$LogDir = (Join-Path $PSScriptRoot "logs")
 )
 
@@ -52,7 +51,7 @@ $CodecBytes = @{ 0x02 = "PCM"; 0x16 = "no audio"; 0x38 = "Dolby Digital"; 0x39 =
     0x3A = "Dolby Digital Plus"; 0x3C = "Dolby TrueHD"; 0x3E = "Dolby Multichannel PCM"; 0x41 = "DTS" }
 
 function Describe-Format([long]$code) {
-    if ($Formats.ContainsKey([int]$code)) { return $Formats[[int]$code] }
+    if ($code -ge 0 -and $code -le [int]::MaxValue -and $Formats.ContainsKey([int]$code)) { return $Formats[[int]$code] }
     $main = ($code -shr 24) -band 0xFF
     $lfe = ($code -shr 20) -band 0xF
     $codec = $code -band 0xFF
@@ -102,6 +101,7 @@ function Get-HTAudioIn([string]$addr) {
 }
 
 # ---- find the soundbar
+$soundbarName = ""
 if (-not $Ip) {
     Write-Host "Looking for Sonos speakers on the network..."
     $all = @(Find-Soundbars)
@@ -124,14 +124,17 @@ if (-not $Ip) {
         else { $pick = $bars[$defIndex] }
     }
     $Ip = $pick.Ip
-    Write-Host ("Using {0} ({1}, {2})" -f $pick.Ip, $pick.Model, $pick.Room)
+    $soundbarName = "$($pick.Model), $($pick.Room)"
+    Write-Host ("Using {0} ({1})" -f $Ip, $soundbarName)
 }
+[void](Get-HTAudioIn $Ip)  # fail early if it doesn't answer
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $logFile = Join-Path $LogDir "arc-input-$stamp.log"
 $csvFile = Join-Path $LogDir "arc-input-$stamp.csv"
 "time,code,hex,meaning,clip" | Out-File -FilePath $csvFile -Encoding ascii
+$ms = [int]($Interval * 1000)
 
 $script:last = $null
 $script:clip = ""
@@ -154,31 +157,60 @@ function Sample {
         $script:last = $meaning
     }
 }
+function Sample-For([double]$seconds) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) { Sample; Start-Sleep -Milliseconds $ms }
+}
 
-Write-Log ("Soundbar {0}, sampling every {1} s. Log: {2}" -f $Ip, $Interval, $logFile)
-$ms = [int]($Interval * 1000)
+Write-Log ("Soundbar {0} {1}, sampling every {2} s. Started {3}" -f $Ip, $soundbarName, $Interval, (Get-Date -Format "yyyy-MM-dd HH:mm"))
 
-if ($Mpv -and $ClipFolder) {
-    if (-not (Test-Path $Mpv)) { throw "mpv not found: $Mpv" }
-    $clips = Get-ChildItem -Path $ClipFolder -Filter *.mkv | Sort-Object Name
-    foreach ($c in $clips) {
-        $mpvLog = Join-Path $LogDir ("mpv-{0}-{1}.log" -f $stamp, $c.BaseName)
-        $script:clip = $c.Name
-        $script:last = $null
-        Write-Log ""
-        Write-Log "=== $($c.Name)"
-        $mpvArgs = @("--ao=wasapi", "--audio-exclusive=yes", "--audio-spdif=ac3,eac3,truehd",
-            "--audio-channels=auto", "--fs=no", "--log-file=`"$mpvLog`"", "`"$($c.FullName)`"")
-        $p = Start-Process -FilePath $Mpv -ArgumentList $mpvArgs -PassThru
-        while (-not $p.HasExited) { Sample; Start-Sleep -Milliseconds $ms }
-        $sent = Select-String -Path $mpvLog -Pattern "spdif|AO: \[wasapi\]|ao/wasapi.*(format|Format)" -ErrorAction SilentlyContinue |
-            Select-Object -First 4 | ForEach-Object { $_.Line.Trim() }
-        foreach ($s in $sent) { Write-Log "    mpv: $s" }
-        Start-Sleep -Seconds 2
-    }
-    Write-Log ""
-    Write-Log "Done. Logs are in $LogDir"
-} else {
-    Write-Log "Play the clips now. Press Ctrl+C to stop."
+$kit = (-not $WatchOnly) -and (Test-Path $Mpv) -and (Test-Path $ClipFolder)
+if (-not $kit) {
+    Write-Log "Watch mode. Play something now; press Ctrl+C to stop. Log: $logFile"
     while ($true) { Sample; Start-Sleep -Milliseconds $ms }
 }
+
+# ---- kit mode
+if (Get-Process -Name "Plex HTPC", "Plex", "PlexHTPC" -ErrorAction SilentlyContinue) {
+    Write-Host ""
+    Write-Host "Plex is running. Close it first: mpv needs the audio device in exclusive mode." -ForegroundColor Yellow
+    Read-Host "Press Enter when Plex is closed"
+}
+$clips = @(Get-ChildItem -Path $ClipFolder -Filter *.mkv | Sort-Object Name)
+Write-Host ""
+Write-Host ("{0} clips, about a minute each. After each clip you get three short questions." -f $clips.Count)
+Write-Host "Keep the Sonos app open while a clip plays, so you can tell me the format it shows."
+Read-Host "Press Enter to start"
+
+Sample-For 3
+foreach ($c in $clips) {
+    $mpvLog = Join-Path $LogDir ("mpv-{0}-{1}.log" -f $stamp, $c.BaseName)
+    $script:clip = $c.Name
+    $script:last = $null
+    Write-Log ""
+    Write-Log "=== $($c.Name)"
+    $mpvArgs = @("--no-config", "--ao=wasapi", "--audio-exclusive=yes", "--audio-spdif=ac3,eac3,truehd",
+        "--audio-channels=auto", "--fs", "--keep-open=no", "--log-file=`"$mpvLog`"", "`"$($c.FullName)`"")
+    $p = Start-Process -FilePath $Mpv -ArgumentList $mpvArgs -PassThru
+    while (-not $p.HasExited) { Sample; Start-Sleep -Milliseconds $ms }
+    Sample-For 2
+    $sent = Select-String -Path $mpvLog -Pattern "cplayer\] mpv v|AO: \[|spdif|Failed|[Ee]rror" -ErrorAction SilentlyContinue |
+        Select-Object -First 8 | ForEach-Object { $_.Line.Trim() }
+    foreach ($s in $sent) { Write-Log "    mpv: $s" }
+
+    $script:clip = ""
+    Write-Host ""
+    $sound = Read-Host "  Sound? p = played, s = silent, d = dropouts"
+    $badge = Read-Host "  What did the Sonos app show? (Enter if nothing)"
+    $note = Read-Host "  Anything else, e.g. wrong speakers or no rears? (Enter to skip)"
+    Write-Log "    you: sound=$sound | app shows: $badge | note: $note"
+}
+
+Write-Log ""
+Write-Log ("Finished {0}" -f (Get-Date -Format "yyyy-MM-dd HH:mm"))
+$zip = Join-Path $PSScriptRoot ("arc-test-2-results-{0}.zip" -f $stamp)
+Compress-Archive -Path (Join-Path $LogDir "*$stamp*") -DestinationPath $zip -Force
+Write-Host ""
+Write-Host "Finished. Please send this file back in the project thread:" -ForegroundColor Green
+Write-Host "  $zip" -ForegroundColor Green
+Start-Process explorer.exe -ArgumentList "/select,`"$zip`""

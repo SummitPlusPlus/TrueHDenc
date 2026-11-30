@@ -72,7 +72,7 @@ Two observation points exist:
   84934716 "Dolby TrueHD 5.1", 118489148 "Dolby TrueHD 7.1", 118489090 "Multichannel PCM 7.1".
   The layout sits in the high bytes and the codec in the low byte (0x3C TrueHD, 0x02 PCM).
   Polling it while a clip plays shows whether the Arc saw TrueHD at all and as which layout,
-  even when it is silent. Script: `tools/arc-monitor/` (not yet run on the Arc Ultra).
+  even when it is silent. Runner: `tools/arc-monitor/`, packed with mpv and the clips as `arc-test-2-kit.zip` (not yet run on the Arc Ultra).
 
 The TV hop in between can only be observed with an HDMI audio analyser (for example HDFury
 devices that show the incoming audio format), which would be new hardware.

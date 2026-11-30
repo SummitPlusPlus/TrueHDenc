@@ -1,30 +1,35 @@
-# Arc input monitor
+# Arc test runner and input monitor
 
-`Watch-ArcInput.ps1` logs the audio format a Sonos soundbar says it is receiving
-(UPnP `DeviceProperties.GetZoneInfo`, field `HTAudioIn`, port 1400), every 0.5 s, with a
-timestamp on every change. It shows what actually arrived over HDMI/eARC, even when the
-soundbar stays silent. Background: `docs/research/arc-test-2.md`.
+`Watch-ArcInput.ps1` (started by `Start-Arc-Test.bat`) plays the test clips one after
+the other with mpv and logs, every 0.5 s, the audio format the Sonos soundbar says it
+is receiving (UPnP `DeviceProperties.GetZoneInfo`, field `HTAudioIn`, port 1400). That
+shows what actually arrived over HDMI/eARC, even when the soundbar stays silent; mpv's
+log shows what the PC sent. Background: `docs/research/arc-test-2.md`.
 
-Runs on Windows PowerShell 5.1 (built into Windows); nothing to install.
+Runs on Windows PowerShell 5.1 (built into Windows).
 
-## Use
+## The test kit
 
-1. Copy this folder to the HTPC.
-2. Double-click `Watch-ArcInput.bat`. It finds the soundbar by itself (SSDP) and asks
-   which one to use when there are several (an Arc is the default); if it
-   can't, run `Watch-ArcInput.bat -Ip <address>` (Sonos app: Settings > System >
-   About My System).
-3. Play the test clips in Plex HTPC as usual. Press Ctrl+C when done.
+`make-kit.sh` builds `arc-test-2-kit.zip`:
 
-Optional, to also log what the PC sends: install mpv and run
+```
+Start-Arc-Test.bat      double-click this
+Watch-ArcInput.ps1
+README.txt
+mpv\                    mpv 0.41.0 for Windows (unchanged release build)
+clips\                  the Arc test 2 clips, played in name order
+```
 
-    Watch-ArcInput.bat -Mpv C:\path\to\mpv.exe -ClipFolder D:\arc-test-2
+What happens: it finds the soundbars on the network (SSDP) and asks which one if there
+are several (an Arc is the default), asks you to close Plex (WASAPI exclusive mode
+allows one player), then plays each clip full screen with TrueHD passthrough. After
+each clip it asks three questions (sound, what the Sonos app showed, anything else). At
+the end it zips the logs to `arc-test-2-results-<time>.zip` next to the .bat and opens
+Explorer on it.
 
-Close Plex HTPC first (WASAPI exclusive mode allows one player). It plays each clip
-with TrueHD passthrough and writes an mpv log per clip.
-
-Logs go to `logs\` next to the script: `arc-input-*.log` (changes and clip markers),
-`arc-input-*.csv` (every sample), `mpv-*.log`.
+Other uses: `Start-Arc-Test.bat -Ip <address>` skips the search;
+`Start-Arc-Test.bat -WatchOnly` only logs the soundbar while you play something
+yourself (for example in Plex), until Ctrl+C.
 
 ## Codes
 
