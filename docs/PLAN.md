@@ -9,6 +9,12 @@ Background: Plex only decodes the 5.1 core of DTS-HD, so DTS-HD 7.1 arrives as P
 A FLAC 7.1 track (decoded by Plex to 7.1 PCM) or a TrueHD 7.1 track (bitstreamed) fixes this.
 
 ## Part 1 — ffmpeg TrueHD encoder: add 7.1
+> **Superseded on 2026-11-30.** Arc tests 1 and 2 and the strict checker showed that a
+> patched FFmpeg encoder is not the way (`docs/research/`). Chris chose to write our own
+> TrueHD encoder in Rust: see [`ENCODER-PLAN.md`](ENCODER-PLAN.md). FFmpeg stays unpatched
+> and only decodes and muxes; the app links the encoder as a library. The text below is
+> kept as the original plan.
+
 - Current state (`libavcodec/mlpenc.c`, FFmpeg master): TrueHD encoder is
   `AV_CODEC_CAP_EXPERIMENTAL` (`-strict -2`), supports layouts up to **5.1**, at most
   **2 substreams** (`num_substreams = 1 + (channels > 2)`): stereo presentation + full.
