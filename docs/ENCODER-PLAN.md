@@ -148,6 +148,7 @@ let summary = enc.finish()?;   // schedules, stamps, returns size, peak rate, FI
 ```
 
 This is the interface as built in step 1 (`encoder/thdenc/src/encoder.rs`).
+Step 2 added one field, `config.iir_prediction` (on by default).
 The sink must be seekable because `finish` stamps fields in every major sync.
 On `Cancelled` or any other error the caller deletes the unfinished file, as
 `thdenc-cli` does.
@@ -430,7 +431,7 @@ Threads fill this in as they finish.
 |---|---|---|---|---|---|
 | 0 | A | done 2026-11-30 | #10 | 17:59 to 19:50 UTC (1 h 50 min elapsed, of which about 55 min waiting for the full CI run; about 55 to 60 min of agent work on Opus 5.5) | Met: both Dolby references pass every check; full run reproduces phase 1 on all 320 cases (0 changed); CI green. `docs/research/step0-test-bench.md` |
 | 1 | A | done 2026-11-30 | [#9](https://github.com/SummitPlusPlus/DTS-To-TrueHD/pull/9) | 28 min to the pull request (20:07 to 20:35 CET, CI and merge not counted); estimate 40 to 60 min | Met. 74 of 74 mono and stereo cases: `thdcheck` PASS with no warning, bit for bit in FFmpeg, truehdd and `thdcheck`, `truehdd verify` silent. CI on the pull request: green, `tests/gate.py` 30 of 30 on the quick sets. Notes: `docs/research/step1-bitstream-core.md` |
-| 2 | A | not started | | | |
+| 2 | A | done 2026-11-30 | [#11](https://github.com/SummitPlusPlus/DTS-To-TrueHD/pull/11) | 47 min to the pull request (20:24 to 21:11 UTC, CI and merge not counted); estimate 40 to 60 min | Met. 81 of 81 mono and stereo cases (7 of them real audio): bit for bit in FFmpeg, truehdd and `thdcheck`, `thdcheck` PASS with no warning, `truehdd verify` silent. Real audio: 0.922 × FFmpeg's encoder (smaller on 7 of 7), 0.987 × hz-mlp (smaller on 7 of 7). hz-mlp stays ahead on in-phase stereo and full-scale square test signals, which need step 5's tools. Notes: `docs/research/step2-lossless-coding.md` |
 | 3 | B | not started | | | |
 | 4 | B | not started | | | |
 | 5 | C | not started | | | |
