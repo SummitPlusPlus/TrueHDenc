@@ -1,0 +1,218 @@
+truehdd verify --max-per-rule 3, truehdd commit 3918612 (2026-11-29), run 2026-11-30
+Inputs: raw .thd extracted with ffmpeg -c copy -f truehd from the Arc test clips (/mnt/project-files/arc-test/) and tests/reference/.
+
+=================== arc_test_A_TrueHD71_2layers.thd
+
+Verification Summary
+====================
+
+Stream Information
+  Input                       thd/arc_test_A_TrueHD71_2layers.thd
+  Format Sync                 FBA (F8726FBA)
+  Sampling rate               48000 Hz
+  Number of substreams        2
+  substream_info              0x3C
+
+Stream Measurements
+  Access units                72000
+  Duration                    00:01:00.000
+  Access unit size            26.25 bytes average, 200 bytes maximum
+  Maximum data rate           1920.0 kbps, at access unit 11264
+  Maximum FIFO latency        360 samples (7.500 ms)
+
+Substream Properties
+                                      ss0        ss1
+  Restart sync word                  31EA       31EB
+  Channels                           0..1       2..7
+  Max matrix channel                    1          7
+  Maximum FIFO depth                  726        804
+  Allowed FIFO depth                30000      90000
+
+Cumulative FIFO Depth
+                                   stream   overhead      total    allowed
+  2-channel decoder                   714         94        808      30000
+  6-channel decoder                   872        116        988      90000
+  8-channel decoder                   872        116        988     120000
+  16-channel decoder                            no 16-channel presentation
+  Whole stream                        872        116        988     120000
+
+Disc Format Validity
+  DVD-Audio                   no
+  HD DVD-Video                yes
+  BluRay                      yes
+
+Diagnostics
+  Fatal                       0
+  Errors                      0
+  Warnings                    0
+  Info                        0
+  Verdict                     CONFORMANT
+
+
+=================== arc_test_B_TrueHD71_3layers.thd
+info     sync.substream_count_info_inconsistent         au 0 @0x16+0
+         substream_info, extendend_substream_info are inconsistent with major_sync_info::substreams
+warning  restart_header.invalid_hires_output_timing     au 640 @0x7BA8+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+warning  restart_header.invalid_hires_output_timing     au 640 @0x7BC2+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+warning  restart_header.invalid_hires_output_timing     au 1408 @0xFD5C+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+fatal    block.huff_lsbs_too_large                      au 1800 @0x14004+3
+         huff_lsbs[1] = 8 exceeds max_lsbs 0
+info     sync.substream_count_info_inconsistent         au 1920 @0x161B2+0
+         substream_info, extendend_substream_info are inconsistent with major_sync_info::substreams
+fatal    block.huff_lsbs_too_large                      au 2000 @0x16F70+3
+         huff_lsbs[1] = 8 exceeds max_lsbs 0
+info     sync.substream_count_info_inconsistent         au 2048 @0x17D22+0
+         substream_info, extendend_substream_info are inconsistent with major_sync_info::substreams
+fatal    block.huff_lsbs_too_large                      au 3600 @0x28DD0+3
+         huff_lsbs[0] = 9 exceeds max_lsbs 0
+
+  block.huff_lsbs_too_large: 3 shown, 120 suppressed (au 1800 .. 71600, 123 access units)
+  restart_header.invalid_hires_output_timing: 3 shown, 91 suppressed (au 640 .. 70144, 47 access units)
+  sync.substream_count_info_inconsistent: 3 shown, 121 suppressed (au 0 .. 71680, 124 access units)
+
+Verification Summary
+====================
+
+Stream Information
+  Input                       thd/arc_test_B_TrueHD71_3layers.thd
+  Format Sync                 FBA (F8726FBA)
+  Sampling rate               48000 Hz
+  Number of substreams        3
+  substream_info              0x3C
+
+Stream Measurements
+  Access units                62272
+  Frames extracted            72000
+  Duration                    00:00:51.893
+  Access unit size            54.64 bytes average, 374 bytes maximum
+  Maximum data rate           3590.4 kbps, at access unit 128
+  Maximum FIFO latency        40 samples (0.833 ms)
+
+Substream Properties
+                                      ss0        ss1        ss2
+  Restart sync word                  31EA       31EA       0000
+  Channels                           0..1       2..5       0..0
+  Max matrix channel                    1          5          0
+  Maximum FIFO depth                  212        268        176
+  Allowed FIFO depth                30000      60000      15000
+
+Cumulative FIFO Depth
+                                   stream   overhead      total    allowed
+  2-channel decoder                   212         46        258      30000
+  6-channel decoder                   478         52        530      90000
+  8-channel decoder                   478         52        530     120000
+  16-channel decoder                            no 16-channel presentation
+  Whole stream                        630         58        688     120000
+
+Disc Format Validity
+  DVD-Audio                   no
+  HD DVD-Video                yes
+  BluRay                      yes
+
+Diagnostics
+  Fatal                       123
+  Errors                      0
+  Warnings                    94
+  Info                        124
+  Verdict                     NON-CONFORMANT (worst: fatal)
+
+Error: stream is non-conformant: 341 diagnostics, worst fatal
+
+=================== sample_7.1_TrueHD.thd
+
+Verification Summary
+====================
+
+Stream Information
+  Input                       thd/sample_7.1_TrueHD.thd
+  Format Sync                 FBA (F8726FBA)
+  Sampling rate               48000 Hz
+  Number of substreams        3
+  substream_info              0x7C
+
+Stream Measurements
+  Access units                71936
+  Duration                    00:00:59.946
+  Access unit size            315.93 bytes average, 896 bytes maximum
+  Maximum data rate           4697.6 kbps, at access unit 5504
+  Maximum FIFO latency        859 samples (17.896 ms)
+
+Substream Properties
+                                      ss0        ss1        ss2
+  Restart sync word                  31EA       31EB       31EB
+  Channels                           0..1       2..5       6..7
+  Max matrix channel                    1          5          7
+  Maximum FIFO depth                 3434       4846       2936
+  Allowed FIFO depth                30000      60000      30000
+
+Cumulative FIFO Depth
+                                   stream   overhead      total    allowed
+  2-channel decoder                  3434        160       3594      30000
+  6-channel decoder                  8280        204       8484      90000
+  8-channel decoder                 11216        248      11464     120000
+  16-channel decoder                            no 16-channel presentation
+  Whole stream                      11216        248      11464     120000
+
+Disc Format Validity
+  DVD-Audio                   no
+  HD DVD-Video                yes
+  BluRay                      yes
+
+Diagnostics
+  Fatal                       0
+  Errors                      0
+  Warnings                    0
+  Info                        0
+  Verdict                     CONFORMANT
+
+
+=================== sample_7.1_MLP_FBA_TrueHD_Atmos.thd
+
+Verification Summary
+====================
+
+Stream Information
+  Input                       thd/sample_7.1_MLP_FBA_TrueHD_Atmos.thd
+  Format Sync                 FBA (F8726FBA)
+  Sampling rate               48000 Hz
+  Number of substreams        4
+  substream_info              0xCC
+
+Stream Measurements
+  Access units                71936
+  Duration                    00:00:59.946
+  Access unit size            374.25 bytes average, 1244 bytes maximum
+  Maximum data rate           5881.3 kbps, at access unit 26880
+  Maximum FIFO latency        82 samples (1.708 ms)
+
+Substream Properties
+                                      ss0        ss1        ss2        ss3
+  Restart sync word                  31EA       31EB       31EB       31EC
+  Channels                           0..1       2..5       0..7      8..13
+  Max matrix channel                    1          5          7         13
+  Maximum FIFO depth                  416        518       1256        390
+  Allowed FIFO depth                30000      60000     120000      90000
+
+Cumulative FIFO Depth
+                                   stream   overhead      total    allowed
+  2-channel decoder                   416         56        472      30000
+  6-channel decoder                   934         64        998      90000
+  8-channel decoder                  1256         56       1312     120000
+  16-channel decoder                 1574         64       1638     120000
+  Whole stream                       2508         80       2588     120000
+
+Disc Format Validity
+  DVD-Audio                   no
+  HD DVD-Video                yes
+  BluRay                      yes
+
+Diagnostics
+  Fatal                       0
+  Errors                      0
+  Warnings                    0
+  Info                        0
+  Verdict                     CONFORMANT
+
