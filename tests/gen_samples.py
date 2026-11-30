@@ -65,6 +65,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REAL = [("dolby-truehd", "sample_7.1_TrueHD.mka", "7.1"),
         ("dts-hd-ma", "sample_7.1_DTS-HD-MA.mka", "7.1"),
         ("dtsx-bed", "sample_7.1_DTS-HD-MA_DTS-X.mka", "7.1")]
+# Real audio for mono and stereo (encoder step 2): channels picked from the
+# 7.1 clips by index in FFmpeg's order (0 FL, 1 FR, 2 FC), and Dolby's own
+# stereo downmix, the 2ch presentation of its TrueHD stream.
+REAL_PICKS = [("dolby-truehd-lr", "sample_7.1_TrueHD.mka", "stereo", (0, 1)),
+              ("dts-hd-ma-lr", "sample_7.1_DTS-HD-MA.mka", "stereo", (0, 1)),
+              ("dtsx-bed-lr", "sample_7.1_DTS-HD-MA_DTS-X.mka", "stereo", (0, 1)),
+              ("dolby-truehd-2ch", "sample_7.1_TrueHD.mka", "stereo", "downmix"),
+              ("dolby-truehd-c", "sample_7.1_TrueHD.mka", "mono", (2,)),
+              ("dts-hd-ma-c", "sample_7.1_DTS-HD-MA.mka", "mono", (2,)),
+              ("dtsx-bed-c", "sample_7.1_DTS-HD-MA_DTS-X.mka", "mono", (2,))]
 RATES = [44100, 48000, 88200, 96000, 176400, 192000]
 
 
@@ -237,19 +247,29 @@ def cases(which: str):
     if which in ("real", "all"):
         for label, clip, lay in REAL:
             yield dict(layout=lay, bits=24, rate=48000, signal=label, clip=clip, set="real")
+        for label, clip, lay, pick in REAL_PICKS:
+            yield dict(layout=lay, bits=24, rate=48000, signal=label, clip=clip, pick=pick, set="real")
     if which in ("long", "all"):
         for sig in ("ident", "pink"):
             yield dict(layout="7.1", bits=24, rate=48000, signal=sig, seconds=300.0, set="long")
 
 
-def decode_clip(clip: str, channels: int) -> tuple[np.ndarray, int]:
-    """Decode a reference clip with FFmpeg to int64 (n, ch) 24-bit samples."""
+def decode_clip(clip: str, channels: int, pick=None) -> tuple[np.ndarray, int]:
+    """Decode a reference clip with FFmpeg to int64 (n, ch) 24-bit samples.
+
+    `pick` selects channels of a 7.1 clip by index, or is "downmix" for the
+    stereo presentation a TrueHD stream carries.
+    """
     ff = os.environ.get("FFMPEG", os.path.join(ROOT, "build/ffmpeg-linux/install/bin/ffmpeg"))
     path = os.path.join(ROOT, "tests", "reference", clip)
-    out = subprocess.run([ff, "-v", "error", "-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-"],
-                         stdout=subprocess.PIPE, check=True).stdout
+    pre = ["-downmix", "stereo"] if pick == "downmix" else []
+    decoded = 8 if isinstance(pick, tuple) else channels
+    out = subprocess.run([ff, "-v", "error", *pre, "-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le",
+                          "-"], stdout=subprocess.PIPE, check=True).stdout
     x = np.frombuffer(out, "<i4").astype(np.int64)
-    x = x[: len(x) // channels * channels].reshape(-1, channels)
+    x = x[: len(x) // decoded * decoded].reshape(-1, decoded)
+    if isinstance(pick, tuple):
+        x = x[:, list(pick)]
     if np.any(x & 0xFF):
         raise ValueError(f"{clip}: decoded samples are wider than 24 bits")
     return x >> 8, 48000
@@ -281,7 +301,8 @@ def main() -> int:
             continue
         ff_layout, mask, labels = LAYOUTS[c["layout"]]
         if c["set"] == "real":
-            x, _ = decode_clip(c["clip"], len(labels))
+            pick = c.get("pick")
+            x, _ = decode_clip(c["clip"], len(labels), tuple(pick) if isinstance(pick, (list, tuple)) else pick)
             n = x.shape[0]
         else:
             n = c.get("frames") or int(round(c["seconds"] * c["rate"]))
