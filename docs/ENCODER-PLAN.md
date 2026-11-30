@@ -429,7 +429,7 @@ Threads fill this in as they finish.
 | Step | Phase | Status | Pull request | Work time | Gate result |
 |---|---|---|---|---|---|
 | 0 | A | not started | | | |
-| 1 | A | not started | | | |
+| 1 | A | done 2026-11-30 | [#9](https://github.com/SummitPlusPlus/DTS-To-TrueHD/pull/9) | 28 min to the pull request (20:07 to 20:35 CET, CI and merge not counted); estimate 40 to 60 min | Met. 74 of 74 mono and stereo cases: `thdcheck` PASS with no warning, bit for bit in FFmpeg, truehdd and `thdcheck`, `truehdd verify` silent. `tests/gate.py` checks it in CI. Notes: `docs/research/step1-bitstream-core.md` |
 | 2 | A | not started | | | |
 | 3 | B | not started | | | |
 | 4 | B | not started | | | |
