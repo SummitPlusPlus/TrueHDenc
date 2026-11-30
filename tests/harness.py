@@ -259,18 +259,41 @@ def classify_presentation(src: np.ndarray, labels: list[str], dec: np.ndarray | 
     return res
 
 
-# The stereo downmix our own encoder carries in a 5.1 stream
-# (encoder/thdenc/src/fold.rs): Lo = G (L + K C + K Ls), Ro likewise.
+# The downmixes our own encoder carries (encoder/thdenc/src/fold.rs).
+# 5.1: Lo = G (L + K C + K Ls), Ro likewise.
+# 7.1: a 5.1 of L / 2, R / 2, C / 2, LFE / 2, (Ls + Lrs) / 2, (Rs + Rrs) / 2,
+#      and Lo = G7 (L + K C + K Ls + K Lrs), Ro likewise.
 THDENC_FOLD_G, THDENC_FOLD_K = 6786 / 16384, 181 / 256
+THDENC_FOLD_G7, THDENC_FOLD_A = 5249 / 16384, 1 / 2
 
 
-def downmix_deviation(src24: np.ndarray, labels: list[str], dec: np.ndarray | None, chans: int,
+def thdenc_downmix(s: np.ndarray, idx: dict, chans: int, exact: bool) -> np.ndarray | None:
+    """thdenc's documented `chans`-channel downmix of `s` (float, FFmpeg channel
+    labels in `idx`), or with `exact` the same downmix with the weights its
+    14-bit coefficients stand for: 0.7071 for K and the exact gains."""
+    k = 2 ** -0.5 if exact else THDENC_FOLD_K
+    c = {l: s[:, i] for l, i in idx.items()}
+    if set(idx) == {"FL", "FR", "FC", "LFE", "SL", "SR"} and chans == 2:
+        g = 1 / (1 + 2 * k) if exact else THDENC_FOLD_G
+        return np.stack([g * (c["FL"] + k * c["FC"] + k * c["SL"]), g * (c["FR"] + k * c["FC"] + k * c["SR"])], 1)
+    if set(idx) == {"FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"}:
+        ls, rs = c["SL"] + c["BL"], c["SR"] + c["BR"]
+        if chans == 2:
+            g = 1 / (1 + 3 * k) if exact else THDENC_FOLD_G7
+            return np.stack([g * (c["FL"] + k * (c["FC"] + ls)), g * (c["FR"] + k * (c["FC"] + rs))], 1)
+        if chans == 6:
+            a = THDENC_FOLD_A  # exact as it is
+            return np.stack([a * c["FL"], a * c["FR"], a * c["FC"], a * c["LFE"], a * ls, a * rs], 1)
+    return None
+
+
+def downmix_deviation(src24: np.ndarray, labels: list[str], dec: np.ndarray | None, chans: int, want: int,
                       interval: int) -> dict:
-    """How far a decoded 2ch presentation is from thdenc's documented downmix.
+    """How far a decoded 2ch or 6ch presentation is from thdenc's documented downmix.
 
     `src24` and `dec` are 24-bit values. Three figures:
-      downmix_dev_lsb        largest difference from G (L + K C + K Ls), in
-                             24-bit LSBs
+      downmix_dev_lsb        largest difference from the documented downmix,
+                             in 24-bit LSBs
       downmix_dev_input_lsb  the same in units of the input's own precision:
                              per restart interval (`interval` sample periods)
                              the difference is divided by 2^z, z = the zero
@@ -278,28 +301,28 @@ def downmix_deviation(src24: np.ndarray, labels: list[str], dec: np.ndarray | No
                              at most 8. The encoder quantises the downmix of
                              an interval to that step.
       downmix_dev_itu_db     largest difference from the same downmix with
-                             the exact ITU-R BS.775 weights (0.7071) and the
-                             exact gain 1 / (1 + 2 x 0.7071), in dB re full
-                             scale: what 14-bit coefficients cost.
+                             exact weights (0.7071, and the exact gains), in
+                             dB re full scale: what the coefficients cost.
+                             The 5.1 downmix of 7.1 has only the weight 1/2,
+                             so there this is the rounding alone.
     """
     idx = {l: i for i, l in enumerate(labels)}
-    if dec is None or chans != 2 or not all(l in idx for l in ("FL", "FR", "FC", "SL", "SR")):
+    if dec is None or chans != want:
         return {}
     n = min(len(src24), len(dec))
     if n == 0:
         return {}
     s = src24[:n].astype(np.float64)
-
-    def fold(g: float, k: float) -> np.ndarray:
-        return np.stack([g * (s[:, idx["FL"]] + k * s[:, idx["FC"]] + k * s[:, idx["SL"]]),
-                         g * (s[:, idx["FR"]] + k * s[:, idx["FC"]] + k * s[:, idx["SR"]])], 1)
-    err = np.abs(dec[:n] - fold(THDENC_FOLD_G, THDENC_FOLD_K))
+    ref = thdenc_downmix(s, idx, want, False)
+    if ref is None:
+        return {}
+    err = np.abs(dec[:n] - ref)
     worst = 0.0
     for a in range(0, n, interval):
         bits = int(np.bitwise_or.reduce(src24[a:a + interval], axis=None))
         spare = min((bits & -bits).bit_length() - 1, 8) if bits else 0
         worst = max(worst, float(err[a:a + interval].max()) / (1 << spare))
-    itu = float(np.abs(dec[:n] - fold(1 / (1 + 2 ** 0.5), 2 ** -0.5)).max())
+    itu = float(np.abs(dec[:n] - thdenc_downmix(s, idx, want, True)).max())
     return {"downmix_dev_lsb": round(float(err.max()), 3), "downmix_dev_input_lsb": round(worst, 3),
             "downmix_dev_itu_db": round(20 * np.log10(max(itu, 1e-3) / (1 << 23)), 1)}
 
@@ -588,19 +611,31 @@ def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, ke
         # permutation is lossless (the permutation is recorded).
         if not cmp2.get("ok") and "channel_permutation" in cmp2 and "length_mismatch" not in cmp2:
             cmp2["ok_up_to_order"] = True
+        if case["layout"] == "7.1" and d2 is not None and d2.shape[1] == 8:
+            # Is it exactly the source in TrueHD's 7.1 order (L R C LFE Ls Rs
+            # Lrs Rrs: the side pair before the back pair, the other way
+            # round than in the WAVE file)? `channel_permutation` cannot say
+            # when two source channels are alike.
+            n = min(len(src), len(d2))
+            cmp2["truehd_order"] = bool(np.array_equal(d2[:n], src[:n][:, [0, 1, 2, 3, 6, 7, 4, 5]]))
         r["truehdd_full"] = {**cmp2, "log_tail": "" if d2 is not None else tlog}
         r["lossless"] = r["lossless"] and bool(cmp2.get("ok") or cmp2.get("ok_up_to_order"))
+    # Against the downmixes our encoder documents, at full precision.
+    ours = case["layout"] in ("5.1", "7.1")
+    src24 = src << (24 - case["bits"])
+    spa = 40 * (case["rate"] // 44100 if case["rate"] % 44100 == 0 else case["rate"] // 48000)
     if case["channels"] > 6:
         d6, c6, _, l6 = ffmpeg_decode(thd, case["bits"], "5.1(side)")
         r["pres_6ch"] = classify_presentation(src, case["labels"], d6, c6, 6, "5.1")
+        if ours:
+            d24, c24, _, _ = ffmpeg_decode(thd, 24, "5.1(side)") if case["bits"] != 24 else (d6, c6, None, None)
+            r["pres_6ch"].update(downmix_deviation(src24, case["labels"], d24, c24, 6, 128 * spa))
     if case["channels"] > 2:
         d2c, c2, _, _ = ffmpeg_decode(thd, case["bits"], "stereo")
         r["pres_2ch"] = classify_presentation(src, case["labels"], d2c, c2, 2, "stereo")
-        if case["layout"] == "5.1":
-            # Against the downmix our encoder documents, at full precision.
+        if ours:
             d24, c24, _, _ = ffmpeg_decode(thd, 24, "stereo") if case["bits"] != 24 else (d2c, c2, None, None)
-            spa = 40 * (case["rate"] // 44100 if case["rate"] % 44100 == 0 else case["rate"] // 48000)
-            r["pres_2ch"].update(downmix_deviation(src << (24 - case["bits"]), case["labels"], d24, c24, 128 * spa))
+            r["pres_2ch"].update(downmix_deviation(src24, case["labels"], d24, c24, 2, 128 * spa))
     mka = thd[:-4] + ".mka"
     rc, mlog, _ = run([FFMPEG, "-y", "-v", "error", "-i", thd, "-c", "copy", "-f", "matroska", mka])
     if rc != 0:

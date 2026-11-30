@@ -15,7 +15,9 @@ hold, or the script exits 1 and names the case and the reason:
     source is accepted when its extra samples are the end-of-stream padding
     and everything before them is identical (truehdd keeps the padding when
     the last access unit carries a restart header; see
-    docs/research/step1-bitstream-core.md, section 6);
+    docs/research/step1-bitstream-core.md, section 6). truehdd writes 7.1 in
+    TrueHD's channel order (side pair before back pair), FFmpeg in the WAVE
+    order of the source; both must hold exactly the source's channels;
   * every presentation decodes to the same PCM in FFmpeg, truehdd and thdcheck,
     and all three returned it;
   * thdcheck reports no error and only warnings named in --allow-warnings
@@ -34,11 +36,26 @@ hold, or the script exits 1 and names the case and the reason:
     the encoder documents within 4 steps of the input's own precision (4
     LSBs of 24 for audio that uses all 24 bits; see `downmix_deviation` in
     harness.py). The warning `fold.not-a-downmix` is not in the allowed list,
-    so it fails a case like any other.
+    so it fails a case like any other;
+  * a 7.1 stream (step 4 of the plan) carries a real 5.1 downmix and a real
+    stereo downmix: neither is the source's own channels, the stereo one is
+    within 4 and the 5.1 one within 8 steps of the input's precision of the
+    downmix the encoder documents, and the stream is built like Dolby's own
+    7.1 stream: three substreams, `substream_info` 0x7C, sync words 0x31EA,
+    0x31EB, 0x31EB, channels 0-1, 2-5 and 6-7, and the 8-channel assignment
+    L R C LFE Ls Rs Lrs Rrs.
 
 A case the encoder refuses passes when it had to be refused: audio that cannot
 fit TrueHD's 18 Mbit/s even uncompressed-size-wise (full-scale noise, with
-channels x rate x bits above the limit), refused with that message.
+channels x rate x bits above the limit), refused with that message, and 7.1
+above 96 kHz, which no disc format carries, refused with its own message.
+
+One kind of refusal is listed apart and passes until step 6 of the plan:
+full-scale noise whose PCM alone is above 90 % of 18 Mbit/s (7.1 at 88.2 kHz
+and 24 bits is 16.9 Mbit/s). It would fit on average, but until the encoder
+writes Dolby's arrival schedule every access unit has to stay below the limit
+on its own, and the one with the restart headers does not
+(docs/research/step3-surround-fold.md, section 4).
 
 The script also prints, for every set, our total size against FFmpeg's and
 against hz-mlp's (harlettizer) over the cases each of them encoded losslessly.
@@ -55,6 +72,14 @@ STEP6_WARNINGS = "timing.dee-schedule,timing.peak-mismatch"
 # downmix, in steps of the input's precision: one floor in the fold, one in
 # the downmix gain, and one more of each when a bypassed LSB halves the fold.
 FOLD_LIMIT = 4
+# The same for the 5.1 presentation of a 7.1 stream. A 5.1 front is made from
+# two stored sums, each of which may have lost bits to halving, and in the
+# loudest intervals the presentation is shifted up one bit after its matrices.
+FOLD_LIMIT_6CH = 8
+# How Dolby's own 7.1 stream is built (tests/reference/sample_7.1_TrueHD.inspect.txt).
+DOLBY_71 = {"num_substreams": 3, "substream_info": "0x7c",
+            "arrangement8": ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"],
+            "substreams": [("0x31ea", [0, 1], 1), ("0x31eb", [2, 5], 5), ("0x31eb", [6, 7], 7)]}
 
 
 def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
@@ -65,6 +90,11 @@ def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
         raw_rate = r.get("channels", 0) * r.get("rate", 0) * r.get("bits", 0)
         if "exceeds the 18 Mbit/s limit" in log and "white" in r["case"] and raw_rate > 18_000_000:
             return bad, [f"refused: {raw_rate / 1e6:.1f} Mbit/s of noise cannot fit 18 Mbit/s"]
+        if "exceeds the 18 Mbit/s limit" in log and "white" in r["case"] and raw_rate > 0.9 * 18_000_000:
+            return bad, [f"refused until step 6: {raw_rate / 1e6:.1f} Mbit/s of noise leaves no room for the access "
+                         "unit with the restart headers under the placeholder schedule"]
+        if "TrueHD carries 7.1 up to 96000 Hz" in log and r["layout"] == "7.1" and r.get("rate", 0) > 96_000:
+            return bad, [f"refused: 7.1 at {r['rate']} Hz is on no disc format"]
         return [f"not encoded: {log.strip()[-200:]}"], notes
     st = r.get("strict", {})
     pres = st.get("presentations", {})
@@ -75,10 +105,12 @@ def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
         bad.append(f"FFmpeg does not decode it to the source: {ff.get('why') or ff.get('complaints')}")
 
     td = r.get("truehdd_full", {})
-    if not td.get("ok"):
+    # truehdd's 7.1 is in TrueHD's channel order, the source in WAVE order.
+    same = td.get("truehd_order") if r["layout"] == "7.1" else td.get("why") == "length differs"
+    if not td.get("ok") and not (same and "length_mismatch" not in td):
         extra = td.get("dec_frames", 0) - td.get("src_frames", 0)
         kept = [p.get("truehdd_extra_samples") for p in pres.get("presentations", [])]
-        if td.get("why") == "length differs" and extra > 0 and agree and kept and all(k == extra for k in kept):
+        if same and extra > 0 and agree and kept and all(k == extra for k in kept):
             notes.append(f"truehdd keeps {extra} samples of end-of-stream padding")
         else:
             bad.append(f"truehdd does not decode it to the source: {td.get('why')}")
@@ -105,13 +137,22 @@ def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
     if not st.get("spdif", {}).get("ok") or st.get("spdif", {}).get("warnings"):
         bad.append("MAT packing warns")
 
-    if r["layout"] == "5.1":
-        p2 = r.get("pres_2ch", {})
-        dev = p2.get("downmix_dev_input_lsb")
-        if p2.get("status") != "fold":
-            bad.append(f"2ch presentation: {p2.get('status')}")
-        elif dev is None or dev > FOLD_LIMIT:
-            bad.append(f"2ch presentation is {dev} input LSBs from the documented downmix (limit {FOLD_LIMIT})")
+    folds = {"5.1": [("2ch", FOLD_LIMIT)], "7.1": [("2ch", FOLD_LIMIT), ("6ch", FOLD_LIMIT_6CH)]}
+    for name, limit in folds.get(r["layout"], []):
+        p = r.get("pres_" + name, {})
+        dev = p.get("downmix_dev_input_lsb")
+        if p.get("status") != "fold":
+            bad.append(f"{name} presentation: {p.get('status')}")
+        elif dev is None or dev > limit:
+            bad.append(f"{name} presentation is {dev} input LSBs from the documented downmix (limit {limit})")
+    if r["layout"] == "7.1":
+        s = r.get("stream", {})
+        built = {"num_substreams": s.get("num_substreams"), "substream_info": s.get("substream_info"),
+                 "arrangement8": s.get("arrangement8"),
+                 "substreams": [(x.get("sync"), x.get("channels"), x.get("max_matrix_channel"))
+                                for x in s.get("substreams", [])]}
+        if built != DOLBY_71:
+            bad.append(f"not built like Dolby's 7.1: {built}")
     return bad, notes
 
 
@@ -142,7 +183,7 @@ def main() -> int:
                 return o["size"]["bytes"] if ff.get("ok") and not ff.get("complaints") else None
         return None
 
-    failed, warned, noted, refused, folds, off_disc = 0, {}, {}, [], [], []
+    failed, warned, noted, refused, folds, off_disc = 0, {}, {}, [], {}, []
     totals: dict[tuple[str, str], list[int]] = {}
     for r in cases:
         bad, notes = reasons(r, allowed)
@@ -169,9 +210,11 @@ def main() -> int:
                 off_disc.append(r["case"])
                 continue
             noted.setdefault(n.split(" samples")[0].rsplit(" ", 1)[0], []).append(r["case"])
-        p2 = r.get("pres_2ch", {})
-        if r["layout"] == "5.1" and "downmix_dev_lsb" in p2:
-            folds.append((p2["downmix_dev_input_lsb"], p2["downmix_dev_lsb"], p2["downmix_dev_itu_db"], r["case"]))
+        for name, to in (("pres_2ch", "stereo"), ("pres_6ch", "5.1")):
+            p = r.get(name, {})
+            if "downmix_dev_lsb" in p:
+                folds.setdefault((to, r["layout"]), []).append(
+                    (p["downmix_dev_input_lsb"], p["downmix_dev_lsb"], p["downmix_dev_itu_db"], r["case"]))
         for rule in r.get("strict", {}).get("thdcheck", {}).get("rules", {}):
             warned.setdefault(rule, []).append(r["case"])
 
@@ -189,11 +232,11 @@ def main() -> int:
     if off_disc:
         print(f"  truehdd verify: conformant, but on no disc format (layout and rate): {len(off_disc)} cases "
               f"({', '.join(off_disc)})")
-    if folds:
-        worst = max(folds)
-        print(f"  stereo downmix of {len(folds)} 5.1 cases: at most {worst[0]} input LSBs from the documented downmix "
-              f"({worst[3]}); at most {max(f[1] for f in folds)} LSBs of 24 bits; "
-              f"at most {max(f[2] for f in folds)} dB re full scale from the exact ITU weights")
+    for (to, layout), found in sorted(folds.items()):
+        worst = max(found)
+        print(f"  {to} downmix of {len(found)} {layout} cases: at most {worst[0]} input LSBs from the documented "
+              f"downmix ({worst[3]}); at most {max(f[1] for f in found)} LSBs of 24 bits; "
+              f"at most {max(f[2] for f in found)} dB re full scale from the exact weights")
     return 1 if failed else 0
 
 

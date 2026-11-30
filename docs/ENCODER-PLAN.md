@@ -156,6 +156,10 @@ This is the interface as built in step 1 (`encoder/thdenc/src/encoder.rs`).
 Step 2 added one field, `config.iir_prediction` (on by default).
 Step 3 added `Layout::Surround51`: six channels in the order L R C LFE Ls Rs,
 which is the order ffmpeg delivers 5.1 in.
+Step 4 added `Layout::Surround71`: eight channels in the order ffmpeg delivers
+7.1 in (L R C LFE Lb Rb Ls Rs, back pair before side pair); the encoder
+reorders to TrueHD's order itself. `Encoder::new` refuses 7.1 above 96 kHz
+(`Error::SampleRateTooHighForLayout`).
 The sink must be seekable because `finish` stamps fields in every major sync.
 On `Cancelled` or any other error the caller deletes the unfinished file, as
 `thdenc-cli` does.
@@ -440,7 +444,7 @@ Threads fill this in as they finish.
 | 1 | A | done 2026-11-30 | [#9](https://github.com/SummitPlusPlus/DTS-To-TrueHD/pull/9) | 28 min to the pull request (20:07 to 20:35 CET, CI and merge not counted); estimate 40 to 60 min | Met. 74 of 74 mono and stereo cases: `thdcheck` PASS with no warning, bit for bit in FFmpeg, truehdd and `thdcheck`, `truehdd verify` silent. CI on the pull request: green, `tests/gate.py` 30 of 30 on the quick sets. Notes: `docs/research/step1-bitstream-core.md` |
 | 2 | A | done 2026-11-30 | [#11](https://github.com/SummitPlusPlus/DTS-To-TrueHD/pull/11) | 47 min to the pull request (20:24 to 21:11 UTC, CI and merge not counted); estimate 40 to 60 min | Met. 81 of 81 mono and stereo cases (7 of them real audio): bit for bit in FFmpeg, truehdd and `thdcheck`, `thdcheck` PASS with no warning, `truehdd verify` silent. Real audio: 0.922 × FFmpeg's encoder (smaller on 7 of 7), 0.987 × hz-mlp (smaller on 7 of 7). hz-mlp stays ahead on in-phase stereo and full-scale square test signals, which need step 5's tools. Notes: `docs/research/step2-lossless-coding.md` |
 | 3 | B | done 2026-11-30 | [#12](https://github.com/SummitPlusPlus/DTS-To-TrueHD/pull/12) | 44 min to the pull request (21:30 to 22:14 UTC, CI and merge not counted); estimate 45 to 75 min | Met. 59 of 59 encodable 5.1 cases (4 of them real audio): bit for bit at 6 channels in FFmpeg, truehdd and `thdcheck`; the stereo presentation is the same PCM in all three, passes its own lossless checks and is within 2.24 LSBs of the documented downmix; `thdcheck` PASS with no warning; `truehdd verify` silent. The loudest stress cases keep their folds (4 matrices). 2 cases of noise above 18 Mbit/s are refused. Mono and stereo still 42 of 42 and 43 of 43. Real 5.1: 0.975 × FFmpeg's encoder, 1.025 × hz-mlp (neither carries a downmix). The "1.78 is headroom" reading was wrong, see above. Notes: `docs/research/step3-surround-fold.md` |
-| 4 | B | not started | | | |
+| 4 | B | done 2026-11-30 | [#13](https://github.com/SummitPlusPlus/DTS-To-TrueHD/pull/13) | 38 min to the pull request (22:36 to 23:14 UTC, CI and merge not counted); estimate 30 to 60 min | Met. 60 of 60 7.1 cases: 52 encoded (3 of them real clips), eight channels bit for bit in FFmpeg, truehdd and `thdcheck`; the 5.1 and stereo presentations are the same PCM in all three, pass their own lossless checks and are within 2.5 and 1.96 LSBs of the documented downmixes; `thdcheck` PASS with no warning; `truehdd verify` silent; structure equals Dolby's 7.1 reference (3 substreams, 0x7C, sync words, channel ranges, assignment). 6 cases of 7.1 above 96 kHz and 1 of noise above 18 Mbit/s are refused; 1 case of 88.2 kHz noise (16.9 Mbit/s) is refused until step 6's schedule. 5.1 output is byte for byte step 3's. Dolby's 7.1 reference PCM: 0.939 × Dolby's own size, 1.059 × hz-mlp (which carries no downmix). The early Arc check kit is built and waits for Chris. Notes: `docs/research/step4-seven-one.md` |
 | 5 | C | not started | | | |
 | 6 | C | not started | | | |
 | 7 | D | not started | | | |

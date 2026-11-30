@@ -206,7 +206,8 @@ impl<W: Write + Seek> Encoder<W> {
     /// Encode more audio.
     ///
     /// `samples` holds whole sample frames, interleaved in the order of the
-    /// configured [`Layout`], each sample a signed number of
+    /// configured [`Layout`] (the order of a WAVE file with those channels),
+    /// each sample a signed number of
     /// [`Config::bit_depth`] bits. Any number of frames may be passed per
     /// call.
     pub fn write(&mut self, samples: &[i32]) -> Result<(), Error> {
@@ -219,7 +220,14 @@ impl<W: Write + Seek> Encoder<W> {
         if let Some(&value) = samples.iter().find(|&&s| s >> (depth - 1) != 0 && s >> (depth - 1) != -1) {
             return Err(Error::SampleOutOfRange { value, bit_depth: depth as u8 });
         }
-        self.pending.extend(samples.iter().map(|&s| s << shift));
+        match self.format.input_order {
+            None => self.pending.extend(samples.iter().map(|&s| s << shift)),
+            Some(order) => {
+                for frame in samples.chunks_exact(channels) {
+                    self.pending.extend(order[..channels].iter().map(|&c| frame[c] << shift));
+                }
+            }
+        }
         self.frames_in += (samples.len() / channels) as u64;
 
         let interval_len = self.format.values_per_au() * MAJOR_SYNC_INTERVAL as usize;
@@ -423,6 +431,10 @@ struct CodedSubstream {
     lossless_check: u8,
 }
 
+/// The matrix channels each substream of a 5.1 or 7.1 stream stores, as in
+/// Dolby's own 7.1 stream: 0 and 1, 2 to 5, 6 and 7.
+const SUBSTREAM_CHANNELS: [(usize, usize); 3] = [(0, 2), (2, 6), (6, 8)];
+
 /// `max_bits` and the lossless check of a presentation: `pcm` is what a
 /// decoder outputs for it, interleaved in matrix channel order.
 fn presentation_words(pcm: &[i32], channels: usize) -> (u32, u8) {
@@ -443,55 +455,62 @@ fn presentation_words(pcm: &[i32], channels: usize) -> (u32, u8) {
 fn code_substreams(samples: &[i32], format: &Format, tuning: Tuning, padding: usize) -> Vec<CodedSubstream> {
     let spa = format.samples_per_au;
     match format.channels {
-        // 5.1: substream 0 stores a stereo downmix, substream 1 the centre,
-        // LFE and surrounds, and substream 1's matrices undo the downmix
-        // (`fold.rs`). Each substream's check words are those of the
-        // presentation it completes.
-        6 => {
-            let fold = Fold::new(samples);
-            let downmix = Presentation {
-                matrices: &fold.downmix,
-                matrix_channels: 2,
-                own_step: Some(fold.step),
-                ..Presentation::default()
-            };
-            let front = coder::encode_interval(&fold.front, 2, spa, tuning, &downmix, padding);
-            let (stereo_bits, stereo_check) = presentation_words(&fold.stereo(), 2);
-
-            let restore = Presentation {
-                matrices: &fold.restore,
-                syntax: Syntax::B,
-                matrix_channels: 6,
-                output_shift: fold.shift,
-                steps_below: &[fold.step; 2],
-                own_step: None,
-                bypass: &fold.bypass,
-            };
-            let rest = coder::encode_interval(&fold.rest, 4, spa, tuning, &restore, padding);
-            let (bits, check) = presentation_words(samples, 6);
-            vec![
-                CodedSubstream {
-                    interval: front,
-                    sync_word: SyncWord::A,
-                    min_chan: 0,
-                    max_chan: 1,
-                    max_matrix_chan: 1,
-                    max_shift: 0,
-                    max_bits: stereo_bits,
-                    lossless_check: stereo_check,
-                },
-                CodedSubstream {
-                    interval: rest,
-                    // The word Dolby's encoder writes in substream 1.
-                    sync_word: SyncWord::B,
-                    min_chan: 2,
-                    max_chan: 5,
-                    max_matrix_chan: 5,
-                    max_shift: fold.shift,
-                    max_bits: bits,
-                    lossless_check: check,
-                },
-            ]
+        // 5.1 and 7.1: substream 0 stores a stereo downmix, substream 1 the
+        // next four channels and, in 7.1, substream 2 the last two. The
+        // last substream's matrices undo the downmixes; the matrices of the
+        // ones below turn what is stored up to there into the stereo and, in
+        // 7.1, the 5.1 presentation (`fold.rs`). Each substream's check
+        // words are those of the presentation it completes.
+        channels @ (6 | 8) => {
+            let fold = Fold::new(samples, channels);
+            let top = format.substreams - 1;
+            (0..format.substreams)
+                .map(|index| {
+                    let (first, end) = SUBSTREAM_CHANNELS[index];
+                    let own: Vec<i32> =
+                        fold.stored.chunks_exact(channels).flat_map(|f| f[first..end].iter().copied()).collect();
+                    let steps_below = vec![fold.step; first];
+                    // 0x31EA is the only word permitted in substream 0;
+                    // above it, the word Dolby's encoder writes.
+                    let (sync_word, syntax) =
+                        if index == 0 { (SyncWord::A, Syntax::A) } else { (SyncWord::B, Syntax::B) };
+                    let (presentation, max_shift, (max_bits, lossless_check)) = if index == top {
+                        let restore = Presentation {
+                            matrices: &fold.restore,
+                            syntax,
+                            matrix_channels: end,
+                            output_shift: fold.shift,
+                            steps_below: &steps_below,
+                            own_step: None,
+                            bypass: &fold.bypass,
+                        };
+                        (restore, fold.shift, presentation_words(samples, end))
+                    } else {
+                        let lower = &fold.lower[index];
+                        let downmix = Presentation {
+                            matrices: &lower.matrices,
+                            syntax,
+                            matrix_channels: end,
+                            output_shift: lower.output_shift,
+                            steps_below: &steps_below,
+                            own_step: Some(fold.step),
+                            bypass: &[],
+                        };
+                        (downmix, lower.output_shift, presentation_words(&fold.presentation(lower), end))
+                    };
+                    let interval = coder::encode_interval(&own, end - first, spa, tuning, &presentation, padding);
+                    CodedSubstream {
+                        interval,
+                        sync_word,
+                        min_chan: first as u32,
+                        max_chan: end as u32 - 1,
+                        max_matrix_chan: end as u32 - 1,
+                        max_shift,
+                        max_bits,
+                        lossless_check,
+                    }
+                })
+                .collect()
         }
         // Mono and stereo: one substream that stores the input as it is.
         channels => {

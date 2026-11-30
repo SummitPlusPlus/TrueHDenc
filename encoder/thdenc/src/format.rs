@@ -32,6 +32,18 @@ pub enum Layout {
     /// `Lo = 0.414 · (L + 0.707 · C + 0.707 · Ls)` and the same on the right,
     /// without the LFE. A 6-channel decoder returns the input bit for bit.
     Surround51,
+    /// 7.1: left, right, centre, LFE, left back, right back, left side,
+    /// right side. This is the order of a 7.1 WAVE file and the order FFmpeg
+    /// decodes DTS-HD and TrueHD to: the back pair comes before the side
+    /// pair. (The stream itself holds the side pair first, as "Ls Rs", and
+    /// the back pair as "Lrs Rrs"; the encoder reorders.) Up to 96 kHz.
+    ///
+    /// The stream also carries a 5.1 downmix for 6-channel decoders (each
+    /// surround is the sum of the side and the back channel of its side, and
+    /// the whole is 6 dB down so that it cannot overload) and a stereo
+    /// downmix of that for 2-channel decoders. An 8-channel decoder returns
+    /// the input bit for bit.
+    Surround71,
 }
 
 impl Layout {
@@ -41,6 +53,7 @@ impl Layout {
             Layout::Mono => 1,
             Layout::Stereo => 2,
             Layout::Surround51 => 6,
+            Layout::Surround71 => 8,
         }
     }
 }
@@ -63,6 +76,9 @@ pub(crate) struct Format {
     /// 6ch and 8ch presentation channel assignments (2018, Tables 7 and 10).
     pub assignment6: u32,
     pub assignment8: u32,
+    /// For each matrix channel, the input channel it is taken from, where
+    /// the stream's channel order is not the input's.
+    pub input_order: Option<[usize; 8]>,
     /// `substream_info` (2018, Tables 14 and 15).
     pub substream_info: u32,
     /// Substreams in every access unit.
@@ -86,7 +102,13 @@ impl Format {
         if !(16..=24).contains(&bit_depth) {
             return Err(Error::UnsupportedBitDepth(bit_depth));
         }
-        let (modifiers, assignment, substream_info, substreams) = match layout {
+        // Blu-ray carries 176.4 and 192 kHz with at most six channels
+        // (`docs/research/truehd-atmos-survey.md`), and the 18 Mbit/s of the
+        // format would not hold eight channels of real audio there either.
+        if layout == Layout::Surround71 && sample_rate > 96_000 {
+            return Err(Error::SampleRateTooHighForLayout { layout, sample_rate });
+        }
+        let (modifiers, assignment6, assignment8, substream_info, substreams) = match layout {
             // One substream carries the 2-channel presentation, and the 6ch
             // and 8ch presentations are declared as copies of it
             // (substream_info 0x14: bits 3-2 = 01, bits 6-4 = 001).
@@ -94,8 +116,8 @@ impl Format {
             // "Mono" for the 2ch presentation. Tables 5 and 8 give the 6ch and
             // 8ch modifiers a meaning only for exactly two channels (L/R), so
             // they stay 0 for a lone centre channel.
-            Layout::Mono => ([3, 0, 0], 0x02, 0x14, 1),
-            Layout::Stereo => ([0, 0, 0], 0x01, 0x14, 1),
+            Layout::Mono => ([3, 0, 0], 0x02, 0x02, 0x14, 1),
+            Layout::Stereo => ([0, 0, 0], 0x01, 0x01, 0x14, 1),
             // Substream 0 is a stereo downmix ("Stereo", Table 4: it is not
             // matrix-encoded surround), substreams 0 and 1 together the 6ch
             // presentation, and the 8ch presentation is declared as a copy of
@@ -103,8 +125,20 @@ impl Format {
             // present the other two modifiers are Tables 6 and 9, "not
             // indicated". L/R, C, LFE and Ls/Rs: 0x0F in both assignments
             // (Tables 7 and 10).
-            Layout::Surround51 => ([0, 0, 0], 0x0F, 0x3C, 2),
+            Layout::Surround51 => ([0, 0, 0], 0x0F, 0x0F, 0x3C, 2),
+            // Three substreams, as in Dolby's own 7.1 stream
+            // (`tests/reference/sample_7.1_TrueHD.inspect.txt`): a stereo
+            // downmix, with substream 1 a 5.1 downmix, and with substream 2
+            // the eight channels (0x7C: bits 3-2 = 11, bits 6-4 = 111). The
+            // 8ch assignment adds Lb/Rb, bit 6 of Table 10, to the 5.1 one:
+            // L R C LFE Ls Rs Lrs Rrs. The 6ch modifier says what the 5.1
+            // downmix is, "not Dolby Surround EX encoded" (Table 6), as
+            // Dolby's stream does; the 8ch modifier has no meaning with back
+            // surrounds present (Table 9).
+            Layout::Surround71 => ([0, 1, 0], 0x0F, 0x4F, 0x7C, 3),
         };
+        // A 7.1 WAVE file has the back pair before the side pair.
+        let input_order = (layout == Layout::Surround71).then_some([0, 1, 2, 3, 6, 7, 4, 5]);
         let peak_limit = (MAX_BITS_PER_SECOND * 16 / u64::from(sample_rate)).min(0x7FFF) as u32;
         Ok(Format {
             channels: layout.channels(),
@@ -114,8 +148,9 @@ impl Format {
             input_shift: 24 - u32::from(bit_depth),
             bit_depth: u32::from(bit_depth),
             modifiers,
-            assignment6: assignment,
-            assignment8: assignment,
+            assignment6,
+            assignment8,
+            input_order,
             substream_info,
             substreams,
             peak_limit,
@@ -160,6 +195,23 @@ mod tests {
         assert_eq!((f.channels, f.substreams, f.substream_info), (6, 2, 0x3C));
         assert_eq!((f.modifiers, f.assignment6, f.assignment8), ([0, 0, 0], 0x0F, 0x0F));
         assert_eq!(Format::new(Layout::Stereo, 48_000, 24).unwrap().substreams, 1);
+    }
+
+    #[test]
+    fn seven_one_is_three_substreams_up_to_96_khz() {
+        let f = Format::new(Layout::Surround71, 96_000, 24).unwrap();
+        assert_eq!((f.channels, f.substreams, f.substream_info, f.samples_per_au), (8, 3, 0x7C, 80));
+        assert_eq!((f.modifiers, f.assignment6, f.assignment8), ([0, 1, 0], 0x0F, 0x4F));
+        // Side pair before back pair in the stream, the other way in WAVE.
+        assert_eq!(f.input_order, Some([0, 1, 2, 3, 6, 7, 4, 5]));
+        assert_eq!(Format::new(Layout::Surround51, 48_000, 24).unwrap().input_order, None);
+        for rate in [176_400, 192_000] {
+            assert!(matches!(
+                Format::new(Layout::Surround71, rate, 24),
+                Err(Error::SampleRateTooHighForLayout { layout: Layout::Surround71, sample_rate }) if sample_rate == rate
+            ));
+            assert!(Format::new(Layout::Surround51, rate, 24).is_ok());
+        }
     }
 
     #[test]
