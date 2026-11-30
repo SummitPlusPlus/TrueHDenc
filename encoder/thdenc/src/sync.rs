@@ -32,14 +32,14 @@ pub(crate) struct MajorSync {
 }
 
 impl MajorSync {
-    pub fn new(format: &Format, substreams: u32, peak_data_rate: u32) -> Self {
+    pub fn new(format: &Format, peak_data_rate: u32) -> Self {
         Self {
             rate_code: format.rate_code,
             modifiers: format.modifiers,
             assignment6: format.assignment6,
             assignment8: format.assignment8,
             peak_data_rate,
-            substreams,
+            substreams: format.substreams as u32,
             substream_info: format.substream_info,
         }
     }
@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn stereo_major_sync_has_the_expected_bytes() {
         let f = Format::new(Layout::Stereo, 48_000, 24).unwrap();
-        let b = MajorSync::new(&f, 1, 0x1234).to_bytes();
+        let b = MajorSync::new(&f, 0x1234).to_bytes();
         assert_eq!(b[..4], [0xF8, 0x72, 0x6F, 0xBA]);
         // 48 kHz, stereo modifiers, 6ch assignment L/R, 8ch assignment L/R.
         assert_eq!(b[4..8], [0x00, 0x00, 0x80, 0x01]);
@@ -110,9 +110,18 @@ mod tests {
     }
 
     #[test]
+    fn five_one_announces_two_substreams_and_0x3c() {
+        let f = Format::new(Layout::Surround51, 48_000, 24).unwrap();
+        let b = MajorSync::new(&f, 1).to_bytes();
+        // Modifiers 0, 6ch assignment 01111, 8ch assignment 0x000F.
+        assert_eq!(b[4..8], [0x00, 0x07, 0x80, 0x0F]);
+        assert_eq!(b[16..18], [0x20, 0x3C]);
+    }
+
+    #[test]
     fn mono_is_a_centre_channel_with_the_mono_modifier() {
         let f = Format::new(Layout::Mono, 96_000, 16).unwrap();
-        let b = MajorSync::new(&f, 1, 1).to_bytes();
+        let b = MajorSync::new(&f, 1).to_bytes();
         // rate 0001, then modifier 11 for the 2ch presentation, assignment C.
         assert_eq!(b[4..8], [0x10, 0xC1, 0x00, 0x02]);
     }

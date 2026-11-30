@@ -9,6 +9,10 @@ use crate::check::{shift_in, RESTART_HEADER_POLY};
 pub(crate) enum SyncWord {
     /// 0x31EA: the only word permitted in substream 0.
     A = 0x31EA,
+    /// 0x31EB: permitted in substreams 1 and 2, and the word Dolby's encoder
+    /// writes there. Its matrices carry a dither shift instead of weights
+    /// for two noise channels (`matrix::Syntax`).
+    B = 0x31EB,
 }
 
 #[derive(Debug, Clone)]

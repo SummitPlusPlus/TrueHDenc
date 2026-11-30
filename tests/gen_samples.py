@@ -17,11 +17,14 @@ Sets:
   long     7.1 channel-identification and noise, 24-bit 48 kHz, 5 minutes
   stress   mono, stereo, 5.1, 7.1: every channel at full scale and in phase
            (square, sine, noise), digital silence, silence then a full-scale
-           burst, 16-bit audio in a 24-bit track; mono and stereo at lengths
+           burst, 16-bit audio in a 24-bit track, in-phase full-scale noise
+           with 16 and with 23 bits (a fold then needs the output shift);
+           mono and stereo at lengths
            that are not a whole number of access units, and at every sample
            rate
   real     the PCM of real discs, decoded by FFmpeg from tests/reference/:
-           Dolby's TrueHD 7.1, DTS-HD MA 7.1 and the DTS:X clip's 7.1 bed
+           Dolby's TrueHD 7.1, DTS-HD MA 7.1 and the DTS:X clip's 7.1 bed,
+           and mono, stereo and 5.1 cuts of them
            (needs $FFMPEG, default build/ffmpeg-linux/install/bin/ffmpeg)
 """
 from __future__ import annotations
@@ -57,7 +60,8 @@ IDENT_FREQ = {"FL": 440.0, "FR": 554.37, "FC": 659.25, "LFE": 50.0, "BL": 783.99
               "SL": 987.77, "SR": 1174.66, "BC": 1318.51}
 
 SIGNALS = ["silence", "lsb", "white", "pink", "square", "dc", "impulse", "sweep", "correlated", "tones", "ident"]
-STRESS_SIGNALS = ["inphase_square", "inphase_sine", "inphase_noise", "silence", "silence_burst", "16in24"]
+STRESS_SIGNALS = ["inphase_square", "inphase_sine", "inphase_noise", "silence", "silence_burst", "16in24",
+                  "inphase_16in24", "inphase_23in24"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Real audio: (case label, reference clip, layout). FFmpeg decodes the clip;
@@ -74,7 +78,15 @@ REAL_PICKS = [("dolby-truehd-lr", "sample_7.1_TrueHD.mka", "stereo", (0, 1)),
               ("dolby-truehd-2ch", "sample_7.1_TrueHD.mka", "stereo", "downmix"),
               ("dolby-truehd-c", "sample_7.1_TrueHD.mka", "mono", (2,)),
               ("dts-hd-ma-c", "sample_7.1_DTS-HD-MA.mka", "mono", (2,)),
-              ("dtsx-bed-c", "sample_7.1_DTS-HD-MA_DTS-X.mka", "mono", (2,))]
+              ("dtsx-bed-c", "sample_7.1_DTS-HD-MA_DTS-X.mka", "mono", (2,)),
+              # Real audio for 5.1 (encoder step 3): the front, centre, LFE and
+              # side channels of the 7.1 clips (FFmpeg's 7.1 order ends BL BR
+              # SL SR), and Dolby's own 5.1 downmix, the 6ch presentation of
+              # its TrueHD stream.
+              ("dolby-truehd-51", "sample_7.1_TrueHD.mka", "5.1", (0, 1, 2, 3, 6, 7)),
+              ("dts-hd-ma-51", "sample_7.1_DTS-HD-MA.mka", "5.1", (0, 1, 2, 3, 6, 7)),
+              ("dtsx-bed-51", "sample_7.1_DTS-HD-MA_DTS-X.mka", "5.1", (0, 1, 2, 3, 6, 7)),
+              ("dolby-truehd-6ch", "sample_7.1_TrueHD.mka", "5.1", "downmix6")]
 RATES = [44100, 48000, 88200, 96000, 176400, 192000]
 
 
@@ -108,6 +120,15 @@ def signal(kind: str, labels: list[str], n: int, rate: int, bits: int, rng: np.r
         return np.repeat(sn[:, None], ch, axis=1)
     if kind == "inphase_noise":
         mono = rng.integers(lo, hi + 1, size=n, dtype=np.int64)
+        return np.repeat(mono[:, None], ch, axis=1)
+    if kind in ("inphase_16in24", "inphase_23in24"):
+        # The same full-scale noise in every channel with 8 low bits, or 1,
+        # always zero: a fold then makes room with the output shift alone
+        # (16-bit), or with one bit of shift and one bypassed LSB (23-bit).
+        if bits != 24:
+            raise ValueError(f"{kind} needs a 24-bit track")
+        spare = 8 if kind == "inphase_16in24" else 1
+        mono = rng.integers(lo >> spare, (hi >> spare) + 1, size=n, dtype=np.int64) << spare
         return np.repeat(mono[:, None], ch, axis=1)
     if kind == "silence_burst":
         # Digital silence for two thirds, then full-scale noise: restart
@@ -258,11 +279,12 @@ def decode_clip(clip: str, channels: int, pick=None) -> tuple[np.ndarray, int]:
     """Decode a reference clip with FFmpeg to int64 (n, ch) 24-bit samples.
 
     `pick` selects channels of a 7.1 clip by index, or is "downmix" for the
-    stereo presentation a TrueHD stream carries.
+    stereo presentation a TrueHD stream carries, "downmix6" for its 5.1 one.
     """
     ff = os.environ.get("FFMPEG", os.path.join(ROOT, "build/ffmpeg-linux/install/bin/ffmpeg"))
     path = os.path.join(ROOT, "tests", "reference", clip)
-    pre = ["-downmix", "stereo"] if pick == "downmix" else []
+    pre = {"downmix": ["-downmix", "stereo"], "downmix6": ["-downmix", "5.1(side)"]}.get(pick, []) \
+        if isinstance(pick, str) else []
     decoded = 8 if isinstance(pick, tuple) else channels
     out = subprocess.run([ff, "-v", "error", *pre, "-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le",
                           "-"], stdout=subprocess.PIPE, check=True).stdout

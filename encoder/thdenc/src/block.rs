@@ -11,6 +11,7 @@
 //! `docs/research/step2-lossless-coding.md` §1).
 
 use crate::bits::BitWriter;
+use crate::matrix::{self, Matrix, Syntax};
 use crate::predict::{Filter, MAX_IIR};
 
 /// The state an IIR filter starts from, as it is sent: each value in `bits`
@@ -112,23 +113,52 @@ pub(crate) fn write_channel_params(
     w.put(5, huff_lsbs);
 }
 
-/// The part of a block header before the channels: the presence flags stay
-/// as they are, there are no matrices and no output shift.
+/// What only the block after a restart header states: the matrices, the
+/// output shift and the quantiser steps hold until the next restart header.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RestartParams<'a> {
+    /// The substream's primitive matrices, in the order a decoder applies
+    /// them, and the syntax its sync word selects.
+    pub matrices: &'a [Matrix],
+    pub syntax: Syntax,
+    /// `max_matrix_chan + 1`.
+    pub matrix_channels: usize,
+    /// Left shift of every matrix channel on its way out of the decoder.
+    pub output_shift: u32,
+    /// Quantiser step of every channel from channel 0 to the substream's
+    /// last: for its own channels the low bits their samples do not use, for
+    /// the channels below them the bits a matrix result is cleared of.
+    pub quant_steps: &'a [u32],
+}
+
+/// The part of a block header before the channels. The presence flags stay
+/// as they are.
 ///
-/// `block_size` is given when it changes, `quant_steps` (one per channel of
-/// the substream, from channel 0) when any is not the value the decoder
-/// holds.
-pub(crate) fn write_header_start(w: &mut BitWriter, block_size: Option<usize>, quant_steps: Option<&[u32]>) {
+/// `block_size` is given when it changes. `restart` is given in the block
+/// after a restart header; each of its three parts is stated only when it
+/// differs from what the restart header left in the decoder (no matrices, no
+/// shift, steps of zero), as Dolby's encoder does.
+pub(crate) fn write_header_start(w: &mut BitWriter, block_size: Option<usize>, restart: Option<&RestartParams>) {
     w.put_bit(false); // the parameter presence flags stay 0xFF
     w.put_bit(block_size.is_some());
     if let Some(size) = block_size {
         w.put(9, size as u32);
     }
-    w.put_bit(false); // matrix parameters: none
-    w.put_bit(false); // output_shift: 0 for every channel
-    w.put_bit(quant_steps.is_some());
-    if let Some(steps) = quant_steps {
-        for &q in steps {
+    let r = restart.copied().unwrap_or_default();
+    w.put_bit(!r.matrices.is_empty());
+    if !r.matrices.is_empty() {
+        matrix::write(w, r.matrices, r.matrix_channels, r.syntax);
+    }
+    w.put_bit(r.output_shift != 0);
+    if r.output_shift != 0 {
+        for _ in 0..r.matrix_channels {
+            w.put(4, r.output_shift);
+        }
+    }
+    let steps = r.quant_steps.iter().any(|&q| q != 0);
+    w.put_bit(steps);
+    if steps {
+        for &q in r.quant_steps {
             w.put(4, q);
         }
     }
@@ -141,7 +171,7 @@ mod tests {
     #[test]
     fn restart_block_header_for_plain_stereo() {
         let mut w = BitWriter::default();
-        write_header_start(&mut w, None, None);
+        write_header_start(&mut w, None, Some(&RestartParams::default()));
         for _ in 0..2 {
             w.put_bit(true);
             write_channel_params(&mut w, None, None, 0, 24);
@@ -193,10 +223,30 @@ mod tests {
     #[test]
     fn header_start_states_block_size_and_steps_only_when_given() {
         let mut w = BitWriter::default();
-        write_header_start(&mut w, Some(32), Some(&[8, 8]));
+        let restart = RestartParams { quant_steps: &[8, 8], matrix_channels: 2, ..RestartParams::default() };
+        write_header_start(&mut w, Some(32), Some(&restart));
         assert_eq!(w.bit_len(), 5 + 9 + 8);
         w.put(2, 0);
         // 0 1 000100000 0 0 1 1000 1000
         assert_eq!(w.into_bytes(), [0b0100_0100, 0b0000_0110, 0b0010_0000]);
+    }
+
+    #[test]
+    fn header_start_states_matrices_and_shift_after_a_restart() {
+        use crate::matrix::UNITY;
+        let matrices = [Matrix::new(0, &[(0, -UNITY), (2, -11_584)], false)];
+        let restart = RestartParams {
+            matrices: &matrices,
+            syntax: Syntax::B,
+            matrix_channels: 6,
+            output_shift: 2,
+            quant_steps: &[6, 6, 6, 0, 6, 6],
+        };
+        let mut w = BitWriter::default();
+        write_header_start(&mut w, None, Some(&restart));
+        // Two flags, the matrix flag and its list, the shift flag and six
+        // shifts, the step flag and six steps.
+        let list = 4 + 4 + 4 + 1 + 6 + 2 * 10 + 4;
+        assert_eq!(w.bit_len(), 2 + 1 + list + 1 + 6 * 4 + 1 + 6 * 4);
     }
 }

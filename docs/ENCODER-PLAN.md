@@ -1,6 +1,6 @@
 # Build plan: our own Rust TrueHD encoder
 
-**Status: phase A (steps 0 to 2) released by Chris on 2026-11-30. Phases B to D each wait for their own GO.**
+**Status: phases A (steps 0 to 2) and B (steps 3 and 4) released by Chris on 2026-11-30. Phases C and D each wait for their own GO.**
 
 Chris chose option B on 2026-11-30: write our own TrueHD encoder in Rust instead of
 extending hz-mlp or patching FFmpeg. This file is the working copy of the plan for
@@ -77,7 +77,12 @@ Two traps for the folds, from hz-mlp's notes:
   carry folds (`fold.not-a-downmix`), so the headroom has to be designed in.
   Dolby's 7.1 reference shows scale factors of about 1.78 in its 5.1 rows
   (`tests/reference/sample_7.1_TrueHD.inspect.txt`), which we read as headroom
-  for the folds. Step 3 has to confirm that reading.
+  for the folds. *Step 3 checked that reading and it was wrong: Dolby's
+  headroom is the output shift of the widest presentation, which uses the
+  spare low bits of a 20-bit master, and 1.78 is the 5.1 downmix gain of 0.89
+  doubled to undo one bit of that shift. Our design uses the shift where the
+  audio has spare bits and a bypassed LSB where it has none
+  (`docs/research/step3-surround-fold.md`).*
 - FFmpeg's decoder reads at most 8 matrices per substream under 0x31EA and
   0x31EB. Dolby's reference stays within it (2, 6 and 5 matrices).
 
@@ -149,6 +154,8 @@ let summary = enc.finish()?;   // schedules, stamps, returns size, peak rate, FI
 
 This is the interface as built in step 1 (`encoder/thdenc/src/encoder.rs`).
 Step 2 added one field, `config.iir_prediction` (on by default).
+Step 3 added `Layout::Surround51`: six channels in the order L R C LFE Ls Rs,
+which is the order ffmpeg delivers 5.1 in.
 The sink must be seekable because `finish` stamps fields in every major sync.
 On `Cancelled` or any other error the caller deletes the unfinished file, as
 `thdenc-cli` does.

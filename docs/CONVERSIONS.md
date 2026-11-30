@@ -4,7 +4,7 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed).
 
 ## Targets
 
@@ -71,4 +71,18 @@ Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, A
   the streams are 7.8 % smaller than FFmpeg's encoder writes and 1.3 % smaller
   than hz-mlp's (`docs/research/step2-lossless-coding.md`). No mark changes,
   for the same reasons. Not yet played on the Arc.
+- `thdenc` after step 3: mono, stereo and 5.1. A 5.1 stream has two
+  substreams, and the first one is a real stereo downmix (the ITU-R BS.775
+  downmix at −7.7 dB, so it cannot overload), which stock FFmpeg's 5.1
+  streams lack. 59 of 61 5.1 harness cases are written, four of them real
+  5.1 cut from the reference clips; the other two are 24-bit noise at 176.4
+  and 192 kHz, which is above 18 Mbit/s and has to be refused. All 59 decode
+  to the source at 6 channels in FFmpeg, truehdd and `thdcheck`, their stereo
+  presentation is the same PCM in all three and within 2.24 LSBs of the
+  documented downmix, `thdcheck` says PASS with no warning, `truehdd verify`
+  has no diagnostic and FFmpeg packs them into MAT without a warning
+  (`docs/research/step3-surround-fold.md`). The ⚠️ 5.1 marks stay: they
+  describe what the app can do today, the app does not call `thdenc` yet,
+  and our 5.1 has not been played on the Arc. Loud 24-bit 5.1 at 176.4 and
+  192 kHz can still be refused until step 6 (same note, §4).
 - (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.

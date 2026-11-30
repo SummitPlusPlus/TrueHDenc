@@ -20,11 +20,25 @@ hold, or the script exits 1 and names the case and the reason:
     and all three returned it;
   * thdcheck reports no error and only warnings named in --allow-warnings
     (by default the two that step 6 of the plan removes);
-  * `truehdd verify` reports nothing at all;
+  * `truehdd verify` reports nothing at all. Its verdict "conformant_off_disc"
+    with no diagnostic is accepted and listed: it says the stream is
+    conformant but its layout and sample rate are on no disc format (5.1 at
+    176.4 kHz is neither Blu-ray nor DVD-Audio), which is no fault in a file;
   * FFmpeg's spdif muxer packs the stream into MAT without a warning;
-  * on real audio (the "real" set) the stream is no larger than the one
-    FFmpeg's own encoder writes for the same input, where FFmpeg wrote a
-    lossless one (step 2 of the plan).
+  * on real audio (the "real" set) a mono or stereo stream is no larger than
+    the one FFmpeg's own encoder writes for the same input, where FFmpeg wrote
+    a lossless one (step 2 of the plan). FFmpeg's 5.1 streams carry no
+    downmix, so for 5.1 the two sizes are printed and not compared;
+  * a 5.1 stream carries a real stereo downmix (step 3 of the plan): the 2ch
+    presentation is not the source's front pair, and it equals the downmix
+    the encoder documents within 4 steps of the input's own precision (4
+    LSBs of 24 for audio that uses all 24 bits; see `downmix_deviation` in
+    harness.py). The warning `fold.not-a-downmix` is not in the allowed list,
+    so it fails a case like any other.
+
+A case the encoder refuses passes when it had to be refused: audio that cannot
+fit TrueHD's 18 Mbit/s even uncompressed-size-wise (full-scale noise, with
+channels x rate x bits above the limit), refused with that message.
 
 The script also prints, for every set, our total size against FFmpeg's and
 against hz-mlp's (harlettizer) over the cases each of them encoded losslessly.
@@ -37,13 +51,21 @@ import json
 import sys
 
 STEP6_WARNINGS = "timing.dee-schedule,timing.peak-mismatch"
+# Largest distance of a 5.1 stream's stereo presentation from the documented
+# downmix, in steps of the input's precision: one floor in the fold, one in
+# the downmix gain, and one more of each when a bypassed LSB halves the fold.
+FOLD_LIMIT = 4
 
 
 def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
     """Why a case fails the gate, and notes that do not fail it."""
     bad, notes = [], []
     if not r["encode"]["ok"]:
-        return [f"not encoded: {r['encode'].get('log_tail', '').strip()[-200:]}"], notes
+        log = r["encode"].get("log_tail", "")
+        raw_rate = r.get("channels", 0) * r.get("rate", 0) * r.get("bits", 0)
+        if "exceeds the 18 Mbit/s limit" in log and "white" in r["case"] and raw_rate > 18_000_000:
+            return bad, [f"refused: {raw_rate / 1e6:.1f} Mbit/s of noise cannot fit 18 Mbit/s"]
+        return [f"not encoded: {log.strip()[-200:]}"], notes
     st = r.get("strict", {})
     pres = st.get("presentations", {})
     agree = bool(pres.get("agree")) and bool(pres.get("complete"))
@@ -74,11 +96,22 @@ def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
         bad.append("thdcheck reports " + ", ".join(extra_rules))
 
     tv = st.get("truehdd_verify", {})
-    if tv.get("verdict") != "conformant" or any(tv.get("counts", {}).values()) or tv.get("rules"):
+    if (tv.get("verdict") not in ("conformant", "conformant_off_disc") or any(tv.get("counts", {}).values())
+            or tv.get("rules")):
         bad.append(f"truehdd verify: {tv.get('verdict')} {tv.get('rules') or ''}".rstrip())
+    elif tv.get("verdict") == "conformant_off_disc":
+        notes.append("off disc")
 
     if not st.get("spdif", {}).get("ok") or st.get("spdif", {}).get("warnings"):
         bad.append("MAT packing warns")
+
+    if r["layout"] == "5.1":
+        p2 = r.get("pres_2ch", {})
+        dev = p2.get("downmix_dev_input_lsb")
+        if p2.get("status") != "fold":
+            bad.append(f"2ch presentation: {p2.get('status')}")
+        elif dev is None or dev > FOLD_LIMIT:
+            bad.append(f"2ch presentation is {dev} input LSBs from the documented downmix (limit {FOLD_LIMIT})")
     return bad, notes
 
 
@@ -109,7 +142,7 @@ def main() -> int:
                 return o["size"]["bytes"] if ff.get("ok") and not ff.get("complaints") else None
         return None
 
-    failed, warned, noted = 0, {}, {}
+    failed, warned, noted, refused, folds, off_disc = 0, {}, {}, [], [], []
     totals: dict[tuple[str, str], list[int]] = {}
     for r in cases:
         bad, notes = reasons(r, allowed)
@@ -123,13 +156,22 @@ def main() -> int:
             t[0] += ours
             t[1] += theirs
             t[2] += 1
-            if other == "ffmpeg" and kind == "real" and ours > theirs:
+            if other == "ffmpeg" and kind == "real" and ours > theirs and r["layout"] in ("mono", "stereo"):
                 bad.append(f"larger than FFmpeg's stream ({ours} against {theirs} bytes)")
         if bad:
             failed += 1
             print(f"FAIL {r['case']}: " + "; ".join(bad))
         for n in notes:
+            if n.startswith("refused"):
+                refused.append(f"{r['case']} ({n})")
+                continue
+            if n == "off disc":
+                off_disc.append(r["case"])
+                continue
             noted.setdefault(n.split(" samples")[0].rsplit(" ", 1)[0], []).append(r["case"])
+        p2 = r.get("pres_2ch", {})
+        if r["layout"] == "5.1" and "downmix_dev_lsb" in p2:
+            folds.append((p2["downmix_dev_input_lsb"], p2["downmix_dev_lsb"], p2["downmix_dev_itu_db"], r["case"]))
         for rule in r.get("strict", {}).get("thdcheck", {}).get("rules", {}):
             warned.setdefault(rule, []).append(r["case"])
 
@@ -142,6 +184,16 @@ def main() -> int:
         print(f"  thdcheck {rule}: {len(where)} cases, e.g. {where[0]}")
     for note, where in sorted(noted.items()):
         print(f"  {note} end-of-stream padding: {len(where)} cases ({', '.join(where)})")
+    for what in refused:
+        print(f"  {what}")
+    if off_disc:
+        print(f"  truehdd verify: conformant, but on no disc format (layout and rate): {len(off_disc)} cases "
+              f"({', '.join(off_disc)})")
+    if folds:
+        worst = max(folds)
+        print(f"  stereo downmix of {len(folds)} 5.1 cases: at most {worst[0]} input LSBs from the documented downmix "
+              f"({worst[3]}); at most {max(f[1] for f in folds)} LSBs of 24 bits; "
+              f"at most {max(f[2] for f in folds)} dB re full scale from the exact ITU weights")
     return 1 if failed else 0
 
 

@@ -13,7 +13,8 @@ selected, it:
      first differing sample and whether channels were merely reordered
   4. decodes the 6ch and 2ch presentations with FFmpeg's `downmix` option and
      classifies them: absent, the source's raw channels ("not a downmix"),
-     or a real fold (with its correlation to an ITU-R BS.775 downmix)
+     or a real fold (with its correlation to an ITU-R BS.775 downmix, and
+     for 5.1 its distance from the downmix our own encoder documents)
   5. remuxes the stream into Matroska and checks ffprobe's codec/channels/layout
   6. records size, ratio to raw PCM and to FLAC -8, and encode time
   7. runs the strict checker tools/thdcheck and records its verdict and rules
@@ -258,6 +259,51 @@ def classify_presentation(src: np.ndarray, labels: list[str], dec: np.ndarray | 
     return res
 
 
+# The stereo downmix our own encoder carries in a 5.1 stream
+# (encoder/thdenc/src/fold.rs): Lo = G (L + K C + K Ls), Ro likewise.
+THDENC_FOLD_G, THDENC_FOLD_K = 6786 / 16384, 181 / 256
+
+
+def downmix_deviation(src24: np.ndarray, labels: list[str], dec: np.ndarray | None, chans: int,
+                      interval: int) -> dict:
+    """How far a decoded 2ch presentation is from thdenc's documented downmix.
+
+    `src24` and `dec` are 24-bit values. Three figures:
+      downmix_dev_lsb        largest difference from G (L + K C + K Ls), in
+                             24-bit LSBs
+      downmix_dev_input_lsb  the same in units of the input's own precision:
+                             per restart interval (`interval` sample periods)
+                             the difference is divided by 2^z, z = the zero
+                             bits every input sample of the interval ends in,
+                             at most 8. The encoder quantises the downmix of
+                             an interval to that step.
+      downmix_dev_itu_db     largest difference from the same downmix with
+                             the exact ITU-R BS.775 weights (0.7071) and the
+                             exact gain 1 / (1 + 2 x 0.7071), in dB re full
+                             scale: what 14-bit coefficients cost.
+    """
+    idx = {l: i for i, l in enumerate(labels)}
+    if dec is None or chans != 2 or not all(l in idx for l in ("FL", "FR", "FC", "SL", "SR")):
+        return {}
+    n = min(len(src24), len(dec))
+    if n == 0:
+        return {}
+    s = src24[:n].astype(np.float64)
+
+    def fold(g: float, k: float) -> np.ndarray:
+        return np.stack([g * (s[:, idx["FL"]] + k * s[:, idx["FC"]] + k * s[:, idx["SL"]]),
+                         g * (s[:, idx["FR"]] + k * s[:, idx["FC"]] + k * s[:, idx["SR"]])], 1)
+    err = np.abs(dec[:n] - fold(THDENC_FOLD_G, THDENC_FOLD_K))
+    worst = 0.0
+    for a in range(0, n, interval):
+        bits = int(np.bitwise_or.reduce(src24[a:a + interval], axis=None))
+        spare = min((bits & -bits).bit_length() - 1, 8) if bits else 0
+        worst = max(worst, float(err[a:a + interval].max()) / (1 << spare))
+    itu = float(np.abs(dec[:n] - fold(1 / (1 + 2 ** 0.5), 2 ** -0.5)).max())
+    return {"downmix_dev_lsb": round(float(err.max()), 3), "downmix_dev_input_lsb": round(worst, 3),
+            "downmix_dev_itu_db": round(20 * np.log10(max(itu, 1e-3) / (1 << 23)), 1)}
+
+
 def truehdd_decode(thd: str, chans: int, bits: int, tmp: str) -> tuple[np.ndarray | None, str]:
     if not TRUEHDD:
         return None, "truehdd not installed"
@@ -500,7 +546,8 @@ def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, ke
     os.makedirs(tmp, exist_ok=True)
     thd = os.path.join(work, case_name + ".thd")
     r: dict = {"case": case_name, "encoder": encoder, "layout": case["layout"], "bits": case["bits"],
-               "rate": case["rate"], "signal": case["signal"], "frames": case["frames"]}
+               "rate": case["rate"], "signal": case["signal"], "frames": case["frames"],
+               "channels": case["channels"]}
     cmd = ENCODERS[encoder][0](case, wav, thd)
     if cmd is None:
         r["encode"] = {"ok": False, "why": "layout not offered by encoder"}
@@ -549,6 +596,11 @@ def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, ke
     if case["channels"] > 2:
         d2c, c2, _, _ = ffmpeg_decode(thd, case["bits"], "stereo")
         r["pres_2ch"] = classify_presentation(src, case["labels"], d2c, c2, 2, "stereo")
+        if case["layout"] == "5.1":
+            # Against the downmix our encoder documents, at full precision.
+            d24, c24, _, _ = ffmpeg_decode(thd, 24, "stereo") if case["bits"] != 24 else (d2c, c2, None, None)
+            spa = 40 * (case["rate"] // 44100 if case["rate"] % 44100 == 0 else case["rate"] // 48000)
+            r["pres_2ch"].update(downmix_deviation(src << (24 - case["bits"]), case["labels"], d24, c24, 128 * spa))
     mka = thd[:-4] + ".mka"
     rc, mlog, _ = run([FFMPEG, "-y", "-v", "error", "-i", thd, "-c", "copy", "-f", "matroska", mka])
     if rc != 0:
