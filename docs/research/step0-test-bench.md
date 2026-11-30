@@ -120,7 +120,39 @@ The harness runs it when `HZMLP_DECODE` is set and records whether it agrees
   the in-phase full-scale square (7.1 input, downmixed) fails thdcheck with
   `block.huff-lsbs` and `block.sample-range`, and truehdd cannot parse it.
 
-## 6. The version of truehdd
+## 6. Full run against phase 1 (the step 0 gate)
+
+GitHub Actions, workflow_dispatch run 46488948350 (full=true), 2026-11-30,
+18:52 to 19:46 UTC: all 355 cases (phase 1's 320 plus the 35 new ones) with
+thdenc, FFmpeg, harlettizer and subwoofa. Report and results:
+[`baseline-step0-2026-11-30/`](baseline-step0-2026-11-30/); later steps compare
+with `--baseline docs/research/baseline-step0-2026-11-30/results.json.gz`.
+
+**Phase 1's verdict is reproduced for every one of the 320 old cases and all
+three encoders (0 changed).** Phase 1 checks on all 355 cases:
+
+| encoder | PASS | FAIL | downmixed | encode fail |
+|---|---|---|---|---|
+| FFmpeg | 176 | 64 | 115 | 0 |
+| harlettizer | 167 | 12 | 0 | 176 |
+| subwoofa | 89 | 212 | 22 | 32 |
+| thdenc | 0 | 0 | 0 | 355 (skeleton, as expected) |
+
+Step 0 checks on the streams written:
+
+| encoder | streams | thdcheck PASS | PASS WITH WARNINGS | FAIL | presentations agree | every decoder returned every presentation | truehdd verify conformant | MAT clean |
+|---|---|---|---|---|---|---|---|---|
+| FFmpeg | 355 | 0 | 209 | 146 | 252 | 59 | 247 | 335 |
+| harlettizer | 179 | 0 | 117 | 62 | 179 | 179 | 170 | 179 |
+| subwoofa | 323 | 0 | 47 | 276 | 151 | 209 | 138 | 297 |
+
+No existing encoder gets a clean PASS on any case. Where decoders disagree,
+it is truehdd that differs from FFmpeg and thdcheck in most presentations
+(FFmpeg's streams: 155 presentations, subwoofa's: 284), as phase 1 found for
+truehdd on the widest one; FFmpeg is the odd one out in 37 and 74. On
+harlettizer's streams all three always agree.
+
+## 7. The version of truehdd
 
 The plan named truehdd 0.7.2 as current. That is the version of its `truehd`
 library on the main branch. The newest release of the program on 2026-11-30 is

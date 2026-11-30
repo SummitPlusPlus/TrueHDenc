@@ -1,6 +1,6 @@
 # Build plan: our own Rust TrueHD encoder
 
-**Status: proposed 2026-11-30, waiting for Chris's GO for phase A. Nothing here is built yet.**
+**Status: phase A (steps 0 to 2) released by Chris on 2026-11-30. Phases B to D each wait for their own GO.**
 
 Chris chose option B on 2026-11-30: write our own TrueHD encoder in Rust instead of
 extending hz-mlp or patching FFmpeg. This file is the working copy of the plan for
@@ -420,7 +420,7 @@ Threads fill this in as they finish.
 
 | Step | Phase | Status | Pull request | Work time | Gate result |
 |---|---|---|---|---|---|
-| 0 | A | not started | | | |
+| 0 | A | done 2026-11-30 | #10 | 17:59 to 19:50 UTC (1 h 50 min elapsed, of which about 55 min waiting for the full CI run; about 55 to 60 min of agent work on Opus 5.5) | Met: both Dolby references pass every check; full run reproduces phase 1 on all 320 cases (0 changed); CI green. `docs/research/step0-test-bench.md` |
 | 1 | A | not started | | | |
 | 2 | A | not started | | | |
 | 3 | B | not started | | | |
