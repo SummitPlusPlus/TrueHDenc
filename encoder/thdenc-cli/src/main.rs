@@ -27,6 +27,7 @@ Options:
       --channels N    Channels of raw input
       --rate HZ       Sample rate of raw input
       --bits N        Bits per sample of raw input (16, 24 or 32 container)
+      --no-iir        Predict with FIR filters only (for size comparisons)
   -V, --version       Print the version
   -h, --help          Print this help
 
@@ -36,12 +37,13 @@ struct Args {
     input: String,
     output: String,
     raw: Option<PcmFormat>,
+    iir: bool,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut it = std::env::args().skip(1);
     let (mut input, mut output) = (None, None);
-    let (mut raw, mut channels, mut rate, mut bits) = (false, None, None, None);
+    let (mut raw, mut channels, mut rate, mut bits, mut iir) = (false, None, None, None, true);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match a.as_str() {
@@ -55,6 +57,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "-o" | "--output" => output = Some(value(&a)?),
             "--raw" => raw = true,
+            "--no-iir" => iir = false,
             "--channels" => channels = Some(num(&value(&a)?, &a)?),
             "--rate" => rate = Some(num(&value(&a)?, &a)?),
             "--bits" => bits = Some(num(&value(&a)?, &a)?),
@@ -78,7 +81,7 @@ fn parse_args() -> Result<Option<Args>, String> {
     } else {
         None
     };
-    Ok(Some(Args { input, output, raw }))
+    Ok(Some(Args { input, output, raw, iir }))
 }
 
 fn num(s: &str, name: &str) -> Result<u32, String> {
@@ -119,6 +122,7 @@ fn run(a: &Args) -> Result<(), (u8, String)> {
     let layout = layout_of(fmt.channels, fmt.channel_mask).map_err(|e| (2, e))?;
     let bits = u8::try_from(fmt.bits).unwrap_or(u8::MAX);
     let mut config = Config::new(layout, fmt.sample_rate, bits);
+    config.iir_prediction = a.iir;
     config.total_frames = data_bytes.map(|b| b / (u64::from(fmt.container_bytes) * u64::from(fmt.channels)));
 
     let output_error = |e: &dyn std::fmt::Display| (2, format!("{}: {e}", a.output));

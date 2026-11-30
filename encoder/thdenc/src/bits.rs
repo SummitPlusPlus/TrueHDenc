@@ -40,6 +40,23 @@ impl BitWriter {
         self.bytes.len() * 8 + self.pending as usize
     }
 
+    /// Forget everything written, keeping the buffer.
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        self.acc = 0;
+        self.pending = 0;
+    }
+
+    /// Append every bit of `other`, wherever this writer stands.
+    pub fn append(&mut self, other: &BitWriter) {
+        for &byte in &other.bytes {
+            self.put(8, u32::from(byte));
+        }
+        if other.pending > 0 {
+            self.put(other.pending, (other.acc & ((1 << other.pending) - 1)) as u32);
+        }
+    }
+
     /// Zero bits up to the next 16-bit boundary (`pad(0…15)` in the syntax).
     pub fn align16(&mut self) {
         let pad = (16 - (self.bit_len() & 15)) & 15;
@@ -76,6 +93,18 @@ mod tests {
         w.put(3, 0b011);
         // 10101 111|11000 011|10010 011|01111 101|11010 011
         assert_eq!(w.into_bytes(), [0xAF, 0xC3, 0x93, 0x7D, 0xD3]);
+    }
+
+    #[test]
+    fn appends_at_any_bit_offset() {
+        let mut tail = BitWriter::default();
+        tail.put(11, 0b101_1100_1011);
+        let mut w = BitWriter::default();
+        w.put(3, 0b110);
+        w.append(&tail);
+        w.append(&BitWriter::default());
+        w.put(2, 0b01);
+        assert_eq!(w.into_bytes(), [0b1101_0111, 0b0010_1101]);
     }
 
     #[test]

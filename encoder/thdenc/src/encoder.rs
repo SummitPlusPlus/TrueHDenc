@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::bits::BitWriter;
-use crate::block;
 use crate::check::LosslessCheck;
+use crate::coder::{self, Tuning};
 use crate::format::{Format, Layout, MAJOR_SYNC_INTERVAL};
 use crate::restart::{HiresTiming, RestartHeader, SyncWord};
 use crate::sync::MajorSync;
@@ -33,12 +33,17 @@ pub struct Config {
     /// Sample frames the caller expects to write, if known. Only passed
     /// through to the progress callback.
     pub total_frames: Option<u64>,
+    /// Let the encoder use prediction filters with an IIR part where they
+    /// make the stream smaller. On by default. Every decoder must support
+    /// them and Dolby's own encoder writes them; switching them off only
+    /// serves comparisons.
+    pub iir_prediction: bool,
 }
 
 impl Config {
     /// A configuration with one thread and no expected length.
     pub fn new(layout: Layout, sample_rate: u32, bit_depth: u8) -> Self {
-        Self { layout, sample_rate, bit_depth, threads: 1, total_frames: None }
+        Self { layout, sample_rate, bit_depth, threads: 1, total_frames: None, iir_prediction: true }
     }
 }
 
@@ -136,10 +141,12 @@ pub struct Encoder<W: Write + Seek> {
     written: u64,
     /// Access units of the current restart interval, not yet handed over.
     out: Vec<u8>,
-    /// Input not yet in an access unit: interleaved 24-bit values. At least
-    /// one sample frame is held back, because the last access unit of the
-    /// stream is written differently and only `finish` knows which it is.
+    /// Input not yet in an access unit: interleaved 24-bit values. A restart
+    /// interval is coded as a whole, and at least one sample frame is held
+    /// back, because the last access unit of the stream is written
+    /// differently and only `finish` knows which it is.
     pending: Vec<i32>,
+    tuning: Tuning,
     frames_in: u64,
     access_units: u64,
     /// Lossless check of the restart interval being written.
@@ -168,6 +175,7 @@ impl<W: Write + Seek> Encoder<W> {
             written: 0,
             out: Vec::with_capacity(64 * 1024),
             pending: Vec::new(),
+            tuning: Tuning { iir: config.iir_prediction },
             frames_in: 0,
             access_units: 0,
             lossless: LosslessCheck::default(),
@@ -211,16 +219,16 @@ impl<W: Write + Seek> Encoder<W> {
         self.pending.extend(samples.iter().map(|&s| s << shift));
         self.frames_in += (samples.len() / channels) as u64;
 
-        let unit_len = self.format.values_per_au();
+        let interval_len = self.format.values_per_au() * MAJOR_SYNC_INTERVAL as usize;
         let pending = std::mem::take(&mut self.pending);
         let mut done = 0;
         let mut result = Ok(());
-        while pending.len() - done > unit_len {
-            result = self.encode_unit(&pending[done..done + unit_len], None);
+        while pending.len() - done > interval_len {
+            result = self.encode_interval(&pending[done..done + interval_len], None);
             if result.is_err() {
                 break;
             }
-            done += unit_len;
+            done += interval_len;
         }
         self.pending = pending;
         self.pending.drain(..done);
@@ -239,11 +247,12 @@ impl<W: Write + Seek> Encoder<W> {
         if self.pending.is_empty() {
             return Err(Error::NoAudio);
         }
-        let channels = self.format.channels;
+        let unit_len = self.format.values_per_au();
         let mut last = std::mem::take(&mut self.pending);
-        let padding = (self.format.values_per_au() - last.len()) / channels;
-        last.resize(self.format.values_per_au(), 0);
-        self.encode_unit(&last, Some(padding))?;
+        let whole = last.len().div_ceil(unit_len) * unit_len;
+        let padding = (whole - last.len()) / self.format.channels;
+        last.resize(whole, 0);
+        self.encode_interval(&last, Some(padding))?;
         self.hand_over()?;
 
         let major_sync = MajorSync::new(&self.format, 1, self.peak).to_bytes();
@@ -268,92 +277,98 @@ impl<W: Write + Seek> Encoder<W> {
         })
     }
 
-    /// Encode one access unit from `samples` (one full frame of interleaved
-    /// 24-bit values). `end_of_stream` is set for the last unit of the stream
-    /// and gives the sample periods of padding at its end.
-    fn encode_unit(&mut self, samples: &[i32], end_of_stream: Option<usize>) -> Result<(), Error> {
+    /// Encode one restart interval from `samples`: up to 128 whole access
+    /// units of interleaved 24-bit values. `end_of_stream` is set for the
+    /// last interval of the stream and gives the sample periods of padding at
+    /// its end.
+    fn encode_interval(&mut self, samples: &[i32], end_of_stream: Option<usize>) -> Result<(), Error> {
         let format = self.format;
         let spa = format.samples_per_au;
-        let major = self.access_units % MAJOR_SYNC_INTERVAL == 0;
-        if major {
-            // A restart interval is complete: the point where a cancel is
-            // noticed, finished units go to the sink, and progress is told.
-            if self.cancel.load(Ordering::Relaxed) {
-                self.state = State::Cancelled;
-                return Err(Error::Cancelled);
-            }
-            self.hand_over()?;
-            self.report_progress((self.access_units * spa as u64).min(self.frames_in));
+        // A restart interval begins: the point where a cancel is noticed,
+        // finished units go to the sink, and progress is told.
+        if self.cancel.load(Ordering::Relaxed) {
+            self.state = State::Cancelled;
+            return Err(Error::Cancelled);
         }
+        self.hand_over()?;
+        self.report_progress((self.access_units * spa as u64).min(self.frames_in));
 
-        // Timing. output_timing is the sample number of the unit's first
-        // sample (2018, §4.7.2), so the stream starts at sample 0. Every unit
-        // arrives exactly one access unit before it is played: the placeholder
-        // schedule of docs/ENCODER-PLAN.md step 1, which is also what Dolby's
-        // schedule gives whenever the declared peak rate holds no unit back
-        // (docs/research/step1-bitstream-core.md §3).
-        let sample_number = self.access_units * spa as u64;
-        let output_timing = sample_number as u16;
-        let input_timing = output_timing.wrapping_sub(spa as u16);
-
+        let interval = coder::encode_interval(samples, format.channels, spa, self.tuning);
+        let units = interval.segments.len();
         let max_chan = format.channels as u32 - 1;
-        let mut w = BitWriter::with_capacity(samples.len() * 3 + 32);
-        if major {
-            w.put_bit(true); // block_header_exists
-            w.put_bit(true); // restart_header_exists
-            let ch_assign: Vec<u32> = (0..=max_chan).collect();
-            RestartHeader {
-                sync_word: SyncWord::A,
-                output_timing,
-                min_chan: 0,
-                max_chan,
-                max_matrix_chan: max_chan,
-                dither_shift: 0,
-                dither_seed: 0,
-                max_shift: 0,
-                max_lsbs: block::PLAIN_LSBS,
-                max_bits: 24,
-                lossless_check: self.lossless.value(),
-                hires_output_timing: self.hires.next_bit(sample_number),
-                ch_assign: &ch_assign,
+        for (index, blocks) in interval.segments.into_iter().enumerate() {
+            let major = index == 0;
+            // Timing. output_timing is the sample number of the unit's first
+            // sample (2018, §4.7.2), so the stream starts at sample 0. Every
+            // unit arrives exactly one access unit before it is played: the
+            // placeholder schedule of docs/ENCODER-PLAN.md step 1, which is
+            // also what Dolby's schedule gives whenever the declared peak
+            // rate holds no unit back
+            // (docs/research/step1-bitstream-core.md §3).
+            let sample_number = self.access_units * spa as u64;
+            let output_timing = sample_number as u16;
+            let input_timing = output_timing.wrapping_sub(spa as u16);
+
+            let w = if major {
+                let mut w = BitWriter::with_capacity(blocks.bit_len() / 8 + 32);
+                w.put_bit(true); // block_header_exists
+                w.put_bit(true); // restart_header_exists
+                let ch_assign: Vec<u32> = (0..=max_chan).collect();
+                RestartHeader {
+                    sync_word: SyncWord::A,
+                    output_timing,
+                    min_chan: 0,
+                    max_chan,
+                    max_matrix_chan: max_chan,
+                    dither_shift: 0,
+                    dither_seed: 0,
+                    max_shift: 0,
+                    max_lsbs: interval.max_lsbs,
+                    max_bits: interval.max_bits,
+                    lossless_check: self.lossless.value(),
+                    hires_output_timing: self.hires.next_bit(sample_number),
+                    ch_assign: &ch_assign,
+                }
+                .write(&mut w);
+                self.lossless = LosslessCheck::default();
+                w.append(&blocks);
+                w
+            } else {
+                blocks
+            };
+            let end = if index + 1 == units { end_of_stream } else { None };
+            let segment = unit::finish_segment(w, end);
+
+            // The peak rate is not known yet. The limit stands in until
+            // `finish` writes the real value, so that an unfinished stream
+            // stays legal.
+            let major_sync = major.then(|| MajorSync::new(&format, 1, format.peak_limit).to_bytes());
+            let unit = unit::assemble(input_timing, major_sync.as_ref(), std::slice::from_ref(&segment))
+                .ok_or(Error::AccessUnitTooLarge { access_unit: self.access_units })?;
+            // The rate this unit needs: its bits over the time until the next
+            // unit arrives, one frame later. The last unit has no successor
+            // and Dolby's rate limit exempts it (2018, §2.7), but it is
+            // counted the same way here, so that the declared peak covers
+            // every unit. truehdd's verifier expects that of the last unit
+            // too.
+            let rate = format.rate_of(unit.len() / 2, spa);
+            if rate > format.peak_limit {
+                return Err(Error::DataRateTooHigh { access_unit: self.access_units });
             }
-            .write(&mut w);
-            self.lossless = LosslessCheck::default();
-            block::write_restart_block_header(&mut w, spa, 0, max_chan);
-        } else {
-            w.put_bit(false); // block_header_exists
+            self.peak = self.peak.max(rate);
+            self.largest_unit = self.largest_unit.max(unit.len());
+            if major {
+                self.major_sync_offsets.push(self.written + self.out.len() as u64 + 4);
+            }
+            self.out.extend_from_slice(&unit);
+            self.access_units += 1;
         }
-        block::write_plain_block_data(&mut w, samples);
-        w.put_bit(true); // last_block_in_segment
-        let segment = unit::finish_segment(w, end_of_stream);
 
         for frame in samples.chunks_exact(format.channels) {
             for (channel, &sample) in frame.iter().enumerate() {
                 self.lossless.add(channel, sample);
             }
         }
-
-        // The peak rate is not known yet. The limit stands in until `finish`
-        // writes the real value, so that an unfinished stream stays legal.
-        let major_sync = major.then(|| MajorSync::new(&format, 1, format.peak_limit).to_bytes());
-        let unit = unit::assemble(input_timing, major_sync.as_ref(), std::slice::from_ref(&segment))
-            .ok_or(Error::AccessUnitTooLarge { access_unit: self.access_units })?;
-        // The rate this unit needs: its bits over the time until the next
-        // unit arrives, one frame later. The last unit has no successor and
-        // Dolby's rate limit exempts it (2018, §2.7), but it is counted the
-        // same way here, so that the declared peak covers every unit.
-        // truehdd's verifier expects that of the last unit too.
-        let rate = format.rate_of(unit.len() / 2, spa);
-        if rate > format.peak_limit {
-            return Err(Error::DataRateTooHigh { access_unit: self.access_units });
-        }
-        self.peak = self.peak.max(rate);
-        self.largest_unit = self.largest_unit.max(unit.len());
-        if major {
-            self.major_sync_offsets.push(self.written + self.out.len() as u64 + 4);
-        }
-        self.out.extend_from_slice(&unit);
-        self.access_units += 1;
         Ok(())
     }
 
@@ -418,7 +433,7 @@ mod tests {
     #[test]
     fn stream_shape_for_stereo() {
         let frames = 128 * 40 * 2 - 33;
-        let samples: Vec<i32> = (0..frames * 2).map(|i| (i * 7919) % 8_388_608).collect();
+        let samples: Vec<i32> = (0..frames * 2).map(|i| (i * 7919) % 65_536 - 30_000).collect();
         let (stream, s) = encode(Config::new(Layout::Stereo, 48_000, 24), &samples);
         let u = units(&stream);
         assert_eq!(u.len(), 256);
@@ -428,19 +443,19 @@ mod tests {
         for (i, &(_, _, major)) in u.iter().enumerate() {
             assert_eq!(major, i % 128 == 0, "access unit {i}");
         }
-        // Minor units: 4 header + 2 directory + 1 flag bit + 40 x 2 x 24 bits
-        // + 1 flag bit, padded, + parity and CRC.
-        assert_eq!(u[1].1, 4 + 2 + 242 + 2);
-        // The last unit adds the 4-byte end-of-stream marker.
-        assert_eq!(u[255].1, u[254].1 + 4);
-        assert_eq!(s.largest_access_unit as usize, u[0].1);
+        // Compressed: even the units with a major sync and a restart header
+        // are below the 250 bytes of a plain-coded minor unit (4 header +
+        // 2 directory + 40 x 2 x 24 bits + parity and CRC).
+        let largest = u.iter().map(|&(_, len, _)| len).max().unwrap();
+        assert!(largest < 250, "{largest}");
+        assert_eq!(s.largest_access_unit as usize, largest);
         // input_timing runs one frame behind the sample number.
         for (i, &(pos, _, _)) in u.iter().enumerate() {
             let it = u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]);
             assert_eq!(it, (i as u16).wrapping_mul(40).wrapping_sub(40));
         }
         // Every major sync declares the rate of the largest unit.
-        assert_eq!(s.peak_data_rate, (u[0].1 as u32 / 2 * 256).div_ceil(40));
+        assert_eq!(s.peak_data_rate, (largest as u32 / 2 * 256).div_ceil(40));
         for &(pos, _, _) in u.iter().step_by(128) {
             let peak = u16::from_be_bytes([stream[pos + 18], stream[pos + 19]]) & 0x7FFF;
             assert_eq!(u32::from(peak), s.peak_data_rate);

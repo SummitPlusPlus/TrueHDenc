@@ -21,7 +21,13 @@ hold, or the script exits 1 and names the case and the reason:
   * thdcheck reports no error and only warnings named in --allow-warnings
     (by default the two that step 6 of the plan removes);
   * `truehdd verify` reports nothing at all;
-  * FFmpeg's spdif muxer packs the stream into MAT without a warning.
+  * FFmpeg's spdif muxer packs the stream into MAT without a warning;
+  * on real audio (the "real" set) the stream is no larger than the one
+    FFmpeg's own encoder writes for the same input, where FFmpeg wrote a
+    lossless one (step 2 of the plan).
+
+The script also prints, for every set, our total size against FFmpeg's and
+against hz-mlp's (harlettizer) over the cases each of them encoded losslessly.
 
 Cases of other layouts are ignored: later steps widen --layouts.
 """
@@ -95,9 +101,30 @@ def main() -> int:
         print(f"gate: no {a.encoder} case with layout {a.layouts} in {a.results}", file=sys.stderr)
         return 1
 
+    def lossless_size(case: str, encoder: str) -> int | None:
+        """Bytes `encoder` wrote for `case`, if FFmpeg decodes them to the source."""
+        for o in results:
+            if o["case"] == case and o["encoder"] == encoder and o["encode"]["ok"]:
+                ff = o.get("ffmpeg_full", {})
+                return o["size"]["bytes"] if ff.get("ok") and not ff.get("complaints") else None
+        return None
+
     failed, warned, noted = 0, {}, {}
+    totals: dict[tuple[str, str], list[int]] = {}
     for r in cases:
         bad, notes = reasons(r, allowed)
+        kind = r["case"].split("_")[0]
+        for other in ("ffmpeg", "harlettizer"):
+            theirs = lossless_size(r["case"], other)
+            if theirs is None or not r["encode"]["ok"]:
+                continue
+            ours = r["size"]["bytes"]
+            t = totals.setdefault((kind, other), [0, 0, 0])
+            t[0] += ours
+            t[1] += theirs
+            t[2] += 1
+            if other == "ffmpeg" and kind == "real" and ours > theirs:
+                bad.append(f"larger than FFmpeg's stream ({ours} against {theirs} bytes)")
         if bad:
             failed += 1
             print(f"FAIL {r['case']}: " + "; ".join(bad))
@@ -107,6 +134,10 @@ def main() -> int:
             warned.setdefault(rule, []).append(r["case"])
 
     print(f"gate: {len(cases) - failed} of {len(cases)} {a.encoder} cases ({a.layouts}) meet the gate")
+    for (kind, other), (ours, theirs, n) in sorted(totals.items()):
+        name = {"ffmpeg": "FFmpeg", "harlettizer": "hz-mlp"}[other]
+        print(f"  size, {kind} set, {n} cases {name} also encodes losslessly: "
+              f"{ours} bytes, {ours / theirs:.4f} x {name}")
     for rule, where in sorted(warned.items()):
         print(f"  thdcheck {rule}: {len(where)} cases, e.g. {where[0]}")
     for note, where in sorted(noted.items()):

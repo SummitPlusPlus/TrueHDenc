@@ -40,13 +40,32 @@ enum Signal {
     Silence,
     /// Silence, then full-scale noise from the middle on.
     Burst,
+    /// Two steady tones per channel, at a quarter of full scale: the most
+    /// predictable input there is.
+    Tones,
+    /// Tones that glide and swell over a noise floor, with a click every
+    /// 3,001 samples: filters and codes have to change as it goes.
+    Music,
 }
 
 fn signal(kind: Signal, frames: usize, channels: usize, bits: u8, seed: u64) -> Vec<i32> {
     let mut rng = Rng(seed | 1);
     let (lo, hi) = (-(1i32 << (bits - 1)), (1i32 << (bits - 1)) - 1);
+    let full = f64::from(hi);
     (0..frames * channels)
         .map(|i| match kind {
+            Signal::Tones => {
+                let (n, c) = ((i / channels) as f64, (i % channels) as f64);
+                (full * 0.125 * ((n * (0.05 + 0.02 * c)).sin() + (n * 0.9).sin())) as i32
+            }
+            Signal::Music => {
+                let (n, c) = ((i / channels) as f64, (i % channels) as f64);
+                let swell = 0.5 + 0.5 * (n * 0.0007).sin();
+                let glide = (n * (0.03 + 0.01 * c) + 40.0 * (n * 0.0003).sin()).sin();
+                let v = full * 0.3 * swell * glide + full * 0.05 * (n * 1.3).sin();
+                let click = if (i / channels) % 3001 == 0 { full * 0.6 } else { 0.0 };
+                (v + click) as i32 + (rng.sample(bits) >> 12)
+            }
             Signal::Noise => rng.sample(bits),
             Signal::Extremes => [lo, hi][(i / channels + i % channels) % 2],
             Signal::Silence => 0,
@@ -63,8 +82,13 @@ fn signal(kind: Signal, frames: usize, channels: usize, bits: u8, seed: u64) -> 
 }
 
 fn encode(layout: Layout, rate: u32, bits: u8, samples: &[i32]) -> Vec<u8> {
+    encode_with(Config::new(layout, rate, bits), samples)
+}
+
+fn encode_with(config: Config, samples: &[i32]) -> Vec<u8> {
+    let layout = config.layout;
     let mut out = Cursor::new(Vec::new());
-    let mut enc = Encoder::new(Config::new(layout, rate, bits), &mut out).unwrap();
+    let mut enc = Encoder::new(config, &mut out).unwrap();
     // Uneven pieces, so access units never line up with the calls.
     let channels = layout.channels();
     for part in samples.chunks(channels * 997) {
@@ -90,14 +114,15 @@ fn judge(what: &str, stream: &[u8], samples: &[i32], channels: usize, bits: u8) 
     let frames = samples.len() / channels;
     let units = frames.div_ceil(40 << (stream[8] >> 4 & 3));
     // One corner is not clean until the real arrival schedule exists
-    // (docs/ENCODER-PLAN.md step 6): when the last access unit carries a major
-    // sync, it is the largest unit of the stream, and the declared peak rate
-    // covers it. The checker does not count the last unit towards the rate a
-    // stream reaches, so it may say that the peak is never reached.
-    let last_is_major = units > 1 && (units - 1) % 128 == 0;
+    // (docs/ENCODER-PLAN.md step 6): the declared peak rate covers every
+    // access unit, the last one included, while the checker does not count
+    // the last unit towards the rate a stream reaches. When the last unit is
+    // the largest of the stream (it carries the end-of-stream marker, and
+    // sometimes a major sync), the checker says that the peak is never
+    // reached.
     let warnings = report.rule_ids(Severity::Warning);
     let clean = report.verdict() == Verdict::Pass
-        || (last_is_major && report.count_severity(Severity::Error) == 0 && warnings == ["timing.peak-mismatch"]);
+        || (report.count_severity(Severity::Error) == 0 && warnings == ["timing.peak-mismatch"]);
     assert!(clean, "{what}\n{}", report.to_text(what));
 
     let decoded = report.facts.iter().find(|(k, _)| k.starts_with("Decoded presentations")).expect("decoded");
@@ -162,6 +187,67 @@ fn stress_signals() {
                 run(layout, 48_000, bits, kind, 48_000 + 17);
             }
         }
+    }
+}
+
+#[test]
+fn predictable_signals_are_compressed_and_come_back() {
+    for layout in [Layout::Mono, Layout::Stereo] {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            for bits in [16, 20, 24] {
+                for kind in [Signal::Tones, Signal::Music] {
+                    let frames = rate as usize / 2 + 7;
+                    let what = format!("{layout:?} {rate} Hz {bits}-bit {kind:?}");
+                    let samples = signal(kind, frames, layout.channels(), bits, u64::from(rate) + u64::from(bits));
+                    let mut sizes = Vec::new();
+                    for iir in [true, false] {
+                        let mut config = Config::new(layout, rate, bits);
+                        config.iir_prediction = iir;
+                        let stream = encode_with(config, &samples);
+                        judge(&format!("{what}, IIR {iir}"), &stream, &samples, layout.channels(), bits);
+                        sizes.push(stream.len());
+                    }
+                    // Well below the input: tones to under a third of it.
+                    let pcm = samples.len() * usize::from(bits) / 8;
+                    let limit = if matches!(kind, Signal::Tones) { pcm / 3 } else { pcm * 3 / 4 };
+                    assert!(sizes[0] < limit && sizes[1] < limit, "{what}: {sizes:?} bytes for {pcm} of PCM");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_restart_interval_stands_alone() {
+    // A decoder may start at any restart header. Cut the first interval off
+    // a stream and what is left must still decode to the rest of the input
+    // with every check passing: no filter state crosses a restart, and the
+    // limits in each restart header cover its own interval.
+    let (rate, au) = (48_000u32, 40usize);
+    let samples = signal(Signal::Music, 128 * au * 5 + 13, 2, 24, 7);
+    let stream = encode(Layout::Stereo, rate, 24, &samples);
+    let mut pos = 0;
+    let mut starts = Vec::new();
+    while pos < stream.len() {
+        if stream[pos + 4..pos + 8] == [0xF8, 0x72, 0x6F, 0xBA] {
+            starts.push(pos);
+        }
+        pos += (usize::from(stream[pos] & 0xF) << 8 | usize::from(stream[pos + 1])) * 2;
+    }
+    assert_eq!(starts.len(), 6);
+    for (k, &start) in starts.iter().enumerate().skip(1) {
+        let report = check(&stream[start..], &Options::default());
+        assert_eq!(report.count_severity(Severity::Error), 0, "from interval {k}\n{}", report.to_text("cut"));
+        let decoded = report.facts.iter().find(|(key, _)| key.starts_with("Decoded presentations")).expect("decoded");
+        let Value::List(presentations) = &decoded.1 else { panic!("not a list") };
+        let mut md5 = Md5::new();
+        for &s in &samples[k * 128 * au * 2..] {
+            md5.update(&s.to_le_bytes()[..3]);
+        }
+        assert!(
+            matches!(field(&presentations[0], "pcm md5 (s24le, interleaved)"), Value::Str(m) if *m == md5.hex()),
+            "from interval {k}: PCM differs"
+        );
     }
 }
 

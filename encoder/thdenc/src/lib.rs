@@ -1,10 +1,9 @@
 //! `thdenc`: a Dolby TrueHD (MLP FBA) encoder, written clean-room in Rust.
 //!
-//! This is the bitstream core (step 1 of `docs/ENCODER-PLAN.md`): mono and
-//! stereo in one substream, stored without prediction or entropy coding. It
-//! writes complete, decodable streams with every check word; compression and
-//! the multichannel layouts follow in later steps and do not change the
-//! interface below.
+//! Mono and stereo so far (steps 1 and 2 of `docs/ENCODER-PLAN.md`): one
+//! substream, with every check word, coded losslessly with prediction filters
+//! and Huffman codes chosen by counting bits. The multichannel layouts follow
+//! in later steps and do not change the interface below.
 //!
 //! ```
 //! use thdenc::{Config, Encoder, Layout};
@@ -26,8 +25,11 @@
 mod bits;
 mod block;
 mod check;
+mod coder;
 mod encoder;
+mod entropy;
 mod format;
+mod predict;
 mod restart;
 mod sync;
 mod unit;
