@@ -11,7 +11,7 @@ Both Arc test clips declare a presentation layout that Dolby's own spec does not
 - **Clip B (subwoofa, 3 substreams)** declares that its third substream belongs to no presentation. A Dolby decoder following the header would decode at most 5.1 from it. B also has decoding errors in the open decoder (phase 1), so B's silence may have two causes.
 - **Ruled out by the spec:** dialogue normalisation 0 (the spec reads 0 as -31 LKFS, so no level change), the constant 40-sample `input_timing` schedule (legal under the declared peak rate) and the restart sync words (all within Dolby's permitted table).
 
-This is a hypothesis grounded in the spec and in measurements of the actual clips, not yet a hardware result. The cheapest confirmation is a set of header-only patched clips plus Dolby's own 7.1 reference as a control (last section). For phase 2 it means: always write Dolby's 3-substream layout with `substream_info` 0x7C, as Dolby's reference does.
+**Confirmed on hardware, 2026-11-30 (Arc test 2, [arc-test-2.md](arc-test-2.md)):** Dolby's own 7.1 stream with only `substream_info` changed to 0x3C is silent on the Arc Ultra, which then reports TrueHD with no layout; clip B with 0x7C plays as TrueHD 7.1 (with dropouts from its decode faults). Before that test this was a hypothesis grounded in the spec and in measurements of the actual clips. The cheapest confirmation is a set of header-only patched clips plus Dolby's own 7.1 reference as a control (last section). For phase 2 it means: always write Dolby's 3-substream layout with `substream_info` 0x7C, as Dolby's reference does.
 
 ## What Dolby's own documents say
 

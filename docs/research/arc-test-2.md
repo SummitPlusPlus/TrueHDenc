@@ -77,6 +77,41 @@ Two observation points exist:
 The TV hop in between can only be observed with an HDMI audio analyser (for example HDFury
 devices that show the incoming audio format), which would be new hardware.
 
-## Results
+## Results (2026-11-30, Chris's HTPC, Sonos Arc Ultra)
 
-Waiting for Chris's listening session.
+Played with the kit runner (`tools/arc-monitor/`, mpv 0.41.0, WASAPI exclusive). mpv sent
+every TrueHD clip as `7.1 spdif-truehd @ 192000 Hz` and the FLAC clips as 8ch / 6ch s32 PCM
+(`arc-test-2/results-2026-11-30/mpv-output-format.txt`). "Arc reports" is the soundbar's own
+`HTAudioIn` value while the clip played (full log in the same folder).
+
+| # | Clip | Sound | Arc reports | Sonos app |
+|---|---|---|---|---|
+| 1 | C, FLAC 7.1 | plays | 0x07100016 (7.1, PCM) | nothing |
+| 2 | D0, Dolby 7.1 untouched | plays | 0x0710003C Dolby TrueHD 7.1 | Dolby TrueHD 7.1 |
+| 3 | D1, Dolby 7.1 with `substream_info` 0x3C | **silent** | **0x0000003C: TrueHD, no layout** | nothing |
+| 4 | D2, Dolby 7.1 metadata zeroed | plays | Dolby TrueHD 7.1 | Dolby TrueHD 7.1 |
+| 5 | D5, Dolby cut to 5.1 (2 substreams) | plays | Dolby TrueHD 5.1 | Dolby TrueHD 5.1 |
+| 6 | E, stock FFmpeg TrueHD 5.1 | plays | Dolby TrueHD 5.1 | Dolby TrueHD 5.1 |
+| 7 | G, FLAC 5.1 | plays | 0x05100016 (5.1, PCM) | nothing |
+| 8 | B2, subwoofa 7.1 with 0x7C | **plays with dropouts**, right speakers | Dolby TrueHD 7.1 | Dolby TrueHD 7.1 |
+
+**What this settles**
+
+- **The chain is fine.** Dolby's own 7.1 plays from our MKV through mpv, the TV and eARC.
+- **`substream_info` is the cause of the silence.** Changing only that byte in Dolby's stream to
+  A's and B's value (0x3C) makes the Arc identify TrueHD with no layout and stay silent. Putting
+  0x7C into B makes B play as TrueHD 7.1. The Arc Ultra builds its presentation from this field,
+  as the Dolby spec says (2018 §4.2.9, Tables 14-15).
+- **B's decode faults cause dropouts** once the layout is right (the 124 `huff_lsbs_too_large`
+  units truehdd flags). A Dolby decoder mutes damaged units rather than playing them.
+- **Zeroed metadata is harmless** (D2 plays). Phase 2 still writes Dolby-like values.
+- **2-substream TrueHD is fine for 5.1**, from Dolby (D5) and from stock FFmpeg (E). So the Arc
+  accepts FFmpeg's coding and timing; this doesn't rule out either encoder base.
+- **The missing badge was never a 7.1 problem.** Multichannel PCM comes back as layout + 0x16 at
+  5.1 and 7.1 alike, and the Sonos app shows nothing for it.
+
+**Kit flaw.** The H.264 track reused from test 1 shows 7.1 speaker labels. They don't match the
+Dolby film audio (clips 2-5) or the 5.1 beep timing (6, 7), so the speaker order in E and G
+could not be judged from the picture. Next kits get a neutral video or one that matches each clip.
+
+**Not answered here.** Whether E's 5.1 channels come out of the right speakers.

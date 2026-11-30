@@ -62,6 +62,11 @@ function Describe-Format([long]$code) {
     $main = ($code -shr 24) -band 0xFF
     $lfe = ($code -shr 20) -band 0xF
     $codec = $code -band 0xFF
+    # Seen on the Arc Ultra in Arc test 2 (2026-11-30): multichannel PCM comes back as
+    # layout + 0x16 (the Sonos app shows no badge for it), and TrueHD whose header
+    # describes no usable 8-channel presentation comes back as a bare 0x3C (muted).
+    if ($codec -eq 0x16 -and $main -gt 0) { return "Multichannel PCM $main.$lfe (no badge in the Sonos app)" }
+    if ($code -eq 0x3C) { return "Dolby TrueHD, no usable layout (the Arc stays silent)" }
     $name = if ($CodecBytes.ContainsKey([int]$codec)) { $CodecBytes[[int]$codec] } else { "codec byte 0x{0:X2}" -f $codec }
     if ($main -gt 0) { return "UNLISTED: $name, layout $main.$lfe (inferred)" }
     return "UNLISTED code"
