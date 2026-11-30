@@ -20,7 +20,7 @@ mpv\                    mpv 0.41.0 for Windows (unchanged release build)
 clips\                  the Arc test 2 clips, played in name order
 ```
 
-What happens: it finds the soundbars on the network (SSDP) and asks which one if there
+What happens: it finds the soundbars on the network (UPnP search from every adapter, then a direct search of port 1400 on the local /24 networks if UPnP gets no answer) and asks which one if there
 are several (an Arc is the default), asks you to close Plex (WASAPI exclusive mode
 allows one player), then plays each clip full screen with TrueHD passthrough. After
 each clip it asks three questions (sound, what the Sonos app showed, anything else). At

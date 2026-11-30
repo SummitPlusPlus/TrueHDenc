@@ -67,32 +67,88 @@ function Describe-Format([long]$code) {
     return "UNLISTED code"
 }
 
-function Find-Soundbars {
-    $found = @{}
-    $udp = New-Object System.Net.Sockets.UdpClient
-    try {
-        $udp.Client.ReceiveTimeout = 800
-        $msg = "M-SEARCH * HTTP/1.1`r`nHOST: 239.255.255.250:1900`r`nMAN: `"ssdp:discover`"`r`nMX: 1`r`nST: urn:schemas-upnp-org:device:ZonePlayer:1`r`n`r`n"
-        $bytes = [System.Text.Encoding]::ASCII.GetBytes($msg)
-        $group = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Parse("239.255.255.250"), 1900)
-        for ($i = 0; $i -lt 3; $i++) { [void]$udp.Send($bytes, $bytes.Length, $group) }
-        $deadline = (Get-Date).AddSeconds(3)
-        while ((Get-Date) -lt $deadline) {
-            $remote = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
-            try { [void]$udp.Receive([ref]$remote) } catch { continue }
-            $found[$remote.Address.ToString()] = $true
+function Get-LocalIPv4 {
+    # IPv4 addresses of every adapter that is up (no loopback, no link-local).
+    $list = @()
+    foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($nic.OperationalStatus -ne "Up") { continue }
+        if ($nic.NetworkInterfaceType -eq "Loopback") { continue }
+        foreach ($ua in $nic.GetIPProperties().UnicastAddresses) {
+            $a = $ua.Address
+            if ($a.AddressFamily -ne "InterNetwork") { continue }
+            if ($a.ToString().StartsWith("169.254.")) { continue }
+            $list += $a
         }
-    } finally { $udp.Close() }
+    }
+    return $list
+}
 
-    $result = @()
-    foreach ($addr in $found.Keys) {
+function Find-BySsdp($locals) {
+    # UPnP search sent from every adapter; answers can be blocked by Windows Firewall.
+    $found = @{}
+    $msg = "M-SEARCH * HTTP/1.1`r`nHOST: 239.255.255.250:1900`r`nMAN: `"ssdp:discover`"`r`nMX: 1`r`nST: urn:schemas-upnp-org:device:ZonePlayer:1`r`n`r`n"
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes($msg)
+    $group = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Parse("239.255.255.250"), 1900)
+    $sockets = @()
+    foreach ($local in $locals) {
         try {
-            $wc = New-Object System.Net.WebClient
-            $xml = $wc.DownloadString("http://${addr}:1400/xml/device_description.xml")
-            $model = if ($xml -match "<modelName>([^<]*)</modelName>") { $Matches[1] } else { "?" }
-            $room = if ($xml -match "<roomName>([^<]*)</roomName>") { $Matches[1] } else { "?" }
-            $result += [pscustomobject]@{ Ip = $addr; Model = $model; Room = $room }
+            $udp = [System.Net.Sockets.UdpClient]::new([System.Net.IPEndPoint]::new($local, 0))
+            $udp.Client.ReceiveTimeout = 200
+            for ($i = 0; $i -lt 3; $i++) { [void]$udp.Send($bytes, $bytes.Length, $group) }
+            $sockets += $udp
         } catch { }
+    }
+    $deadline = (Get-Date).AddSeconds(3)
+    while ((Get-Date) -lt $deadline -and $sockets.Count -gt 0) {
+        foreach ($udp in $sockets) {
+            $remote = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
+            try { [void]$udp.Receive([ref]$remote); $found[$remote.Address.ToString()] = $true } catch { }
+        }
+    }
+    foreach ($udp in $sockets) { $udp.Close() }
+    return @($found.Keys)
+}
+
+function Find-ByPortScan($locals) {
+    # Fallback: try TCP port 1400 (Sonos) on every address of each local /24 network.
+    $found = @()
+    foreach ($local in $locals) {
+        $prefix = ($local.ToString() -split "\.")[0..2] -join "."
+        Write-Host "  scanning $prefix.1-254 for Sonos (port 1400)..."
+        $tries = @()
+        for ($h = 1; $h -le 254; $h++) {
+            $c = New-Object System.Net.Sockets.TcpClient
+            $tries += [pscustomobject]@{ Ip = "$prefix.$h"; Client = $c; Task = $c.ConnectAsync("$prefix.$h", 1400) }
+        }
+        Start-Sleep -Milliseconds 1500
+        foreach ($t in $tries) {
+            if ($t.Task.Status -eq "RanToCompletion" -and $t.Client.Connected) { $found += $t.Ip }
+            try { $t.Client.Close() } catch { }
+        }
+    }
+    return $found
+}
+
+function Describe-Speaker([string]$addr) {
+    $wc = New-Object System.Net.WebClient
+    $xml = $wc.DownloadString("http://${addr}:1400/xml/device_description.xml")
+    if ($xml -notmatch "Sonos") { return $null }
+    $model = if ($xml -match "<modelName>([^<]*)</modelName>") { $Matches[1] } else { "?" }
+    $room = if ($xml -match "<roomName>([^<]*)</roomName>") { $Matches[1] } else { "?" }
+    return [pscustomobject]@{ Ip = $addr; Model = $model; Room = $room }
+}
+
+function Find-Soundbars {
+    $locals = @(Get-LocalIPv4)
+    Write-Host ("  this PC: {0}" -f (($locals | ForEach-Object { $_.ToString() }) -join ", "))
+    $addrs = @(Find-BySsdp $locals)
+    if ($addrs.Count -eq 0) {
+        Write-Host "  no UPnP answer (often Windows Firewall); trying a direct search instead"
+        $addrs = @(Find-ByPortScan $locals)
+    }
+    $result = @()
+    foreach ($addr in ($addrs | Sort-Object -Unique)) {
+        try { $d = Describe-Speaker $addr; if ($d) { $result += $d } } catch { }
     }
     return $result
 }
@@ -115,7 +171,7 @@ if (-not $Ip) {
     $all | ForEach-Object { Write-Host ("  {0,-15} {1} ({2})" -f $_.Ip, $_.Model, $_.Room) }
     $bars = @($all | Where-Object { $_.Model -match "Arc|Beam|Ray|Playbar|Playbase" })
     if ($bars.Count -eq 0) {
-        throw "No soundbar found. Run again with -Ip <address> (Sonos app: Settings > System > About My System)."
+        throw "No soundbar found. Run again with -Ip <address> (Sonos app: Settings > System > your soundbar > About)."
     }
     $pick = $bars[0]
     if ($bars.Count -gt 1) {
