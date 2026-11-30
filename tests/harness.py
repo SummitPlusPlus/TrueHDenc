@@ -16,22 +16,39 @@ selected, it:
      or a real fold (with its correlation to an ITU-R BS.775 downmix)
   5. remuxes the stream into Matroska and checks ffprobe's codec/channels/layout
   6. records size, ratio to raw PCM and to FLAC -8, and encode time
+  7. runs the strict checker tools/thdcheck and records its verdict and rules
+  8. decodes every presentation the stream carries (2ch, 6ch, 8ch) with
+     FFmpeg, truehdd, thdcheck and, if built, hz-mlp's test-tree decoder, and
+     checks that they all return the same PCM in the same channel order
+  9. runs `truehdd verify` and packs the stream into MAT with FFmpeg's spdif
+     muxer, recording every warning
+
+Steps 1-6 are phase 1's harness and give the same verdict column as before
+(`--baseline` compares it with an earlier results.json[.gz]); steps 7-9 are
+the checks added in step 0 of docs/ENCODER-PLAN.md.
 
 Results go to OUT/results.json and OUT/report.md.
 
 Usage:
-  harness.py SAMPLES_DIR OUT_DIR [--encoder ffmpeg,harlettizer,subwoofa]
-             [--filter SUBSTRING] [--keep]
+  harness.py SAMPLES_DIR OUT_DIR [--encoder thdenc,ffmpeg,harlettizer,subwoofa]
+             [--filter SUBSTRING] [--keep] [--jobs N] [--baseline RESULTS]
+  harness.py --check-stream FILE.thd OUT_DIR   (checks 7-9 on an existing stream)
 
 Tools are found through environment variables (defaults in brackets):
   FFMPEG / FFPROBE        [build/ffmpeg-linux/install/bin/ffmpeg|ffprobe]
   HARLETTIZER_XTASK       harlettizer's `xtask` binary
   SUBWOOFA                subwoofa's CLI binary
   TRUEHDD                 truehdd decoder binary (optional second decoder)
+  THDENC                  [target/release/thdenc]  our encoder
+  THDCHECK                [tools/thdcheck/target/release/thdcheck]
+  HZMLP_DECODE            hz-mlp's test-tree decoder (scripts/build-candidates.sh)
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import gzip
+import hashlib
 import json
 import os
 import shutil
@@ -51,6 +68,9 @@ FFPROBE = os.environ.get("FFPROBE", os.path.join(ROOT, "build/ffmpeg-linux/insta
 XTASK = os.environ.get("HARLETTIZER_XTASK", "")
 SUBWOOFA = os.environ.get("SUBWOOFA", "")
 TRUEHDD = os.environ.get("TRUEHDD", shutil.which("truehdd") or "")
+THDENC = os.environ.get("THDENC", os.path.join(ROOT, "target/release/thdenc"))
+THDCHECK = os.environ.get("THDCHECK", os.path.join(ROOT, "tools/thdcheck/target/release/thdcheck"))
+HZMLP_DECODE = os.environ.get("HZMLP_DECODE", "")
 
 # subwoofa layout names for our layouts (see its docs/USAGE.md); None = not offered
 # (`subwoofa layouts`); it maps a multichannel WAV by its channel mask.
@@ -93,7 +113,12 @@ def enc_subwoofa(case: dict, wav: str, out: str) -> list[str] | None:
             "--engine", "native", "-o", out]
 
 
+def enc_thdenc(case: dict, wav: str, out: str) -> list[str]:
+    return [THDENC, wav, "-o", out]
+
+
 ENCODERS = {
+    "thdenc": (enc_thdenc, lambda: os.path.exists(THDENC)),
     "ffmpeg": (enc_ffmpeg, lambda: os.path.exists(FFMPEG)),
     "harlettizer": (enc_harlettizer, lambda: bool(XTASK) and os.path.exists(XTASK)),
     "harlettizer-pres": (enc_harlettizer_pres, lambda: bool(XTASK) and os.path.exists(XTASK)),
@@ -249,6 +274,193 @@ def truehdd_decode(thd: str, chans: int, bits: int, tmp: str) -> tuple[np.ndarra
     return v[: len(v) // chans * chans].reshape(-1, chans) >> (24 - bits), log[-500:]
 
 
+# ------------------------------------------------------------------ strict checks (step 0)
+
+# thdcheck's channel labels (Dolby 2018 Tables 7, 10, 11) -> FFmpeg channel names.
+TRUEHD_TO_FFMPEG = {"L": "FL", "R": "FR", "C": "FC", "LFE": "LFE", "Ls": "SL", "Rs": "SR", "Tfl": "TFL",
+                    "Tfr": "TFR", "Lsc": "FLC", "Rsc": "FRC", "Lb": "BL", "Rb": "BR", "Cb": "BC", "Tc": "TC",
+                    "Lsd": "SDL", "Rsd": "SDR", "Lw": "WL", "Rw": "WR", "Tfc": "TFC", "LFE2": "LFE2",
+                    "Tsl": "TSL", "Tsr": "TSR"}
+_LAYOUTS: dict[str, list[str]] = {}
+
+
+def run_split(cmd: list[str], timeout: int = 1800) -> tuple[int, str, str]:
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+
+
+def ffmpeg_layout_names(layout: str) -> list[str] | None:
+    """Channel names of an FFmpeg layout string, from `ffmpeg -layouts`."""
+    if not _LAYOUTS:
+        _, out, _ = run_split([FFMPEG, "-hide_banner", "-layouts"])
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and "+" in parts[1] or (len(parts) == 2 and parts[1].isupper()):
+                _LAYOUTS[parts[0]] = parts[1].split("+")
+    if layout in _LAYOUTS:
+        return _LAYOUTS[layout]
+    if "(" in layout and "+" in layout:  # "3 channels (FL+FR+LFE)"
+        return layout[layout.index("(") + 1: layout.rindex(")")].split("+")
+    return None
+
+
+def md5_s24(x: np.ndarray) -> list[str]:
+    """Per-channel MD5 of int samples as s24le (what thdcheck and truehdd digest)."""
+    out = []
+    for c in range(x.shape[1]):
+        b = np.ascontiguousarray(x[:, c]).astype("<i4").view(np.uint8).reshape(-1, 4)[:, :3]
+        out.append(hashlib.md5(b.tobytes()).hexdigest())
+    return out
+
+
+def read_s24(path: str, chans: int) -> np.ndarray:
+    b = np.fromfile(path, np.uint8)
+    b = b[: len(b) // 3 * 3].reshape(-1, 3)
+    v = b[:, 0].astype(np.int64) | (b[:, 1].astype(np.int64) << 8) | (b[:, 2].astype(np.int64) << 16)
+    v = np.where(v >= 1 << 23, v - (1 << 24), v)
+    return v[: len(v) // chans * chans].reshape(-1, chans)
+
+
+def thdcheck_run(thd: str) -> dict:
+    if not os.path.exists(THDCHECK):
+        return {"verdict": "not built"}
+    t0 = time.monotonic()
+    rc, out, err = run_split([THDCHECK, "--json", "--examples", "1", thd])
+    try:
+        d = json.loads(out)
+    except Exception:
+        return {"verdict": "UNREADABLE", "rc": rc, "log_tail": (err or out)[-400:]}
+    pres = []
+    for p in d.get("facts", {}).get("Decoded presentations (from the channel ranges)", []):
+        pres.append({"substreams": [int(x) for x in str(p["substreams"]).split("+")],
+                     "labels": p["channels"].split(), "lossless_checks": p.get("lossless checks"),
+                     "md5": p.get("pcm md5 per channel")})
+    return {"verdict": d["verdict"], "errors": d["errors"], "warnings": d["warnings"], "rc": rc,
+            "seconds": round(time.monotonic() - t0, 3),
+            "rules": {f["rule"]: [f["severity"], f["count"]] for f in d.get("findings", [])},
+            "presentations": pres}
+
+
+def truehdd_presentations(thd: str, tmp: str, max_index: int) -> tuple[dict[int, list[str]], str]:
+    """Decode every presentation up to 8ch with truehdd; channel count -> per-channel MD5."""
+    if not TRUEHDD:
+        return {}, "truehdd not installed"
+    base = os.path.join(tmp, "thdd")
+    sel = ",".join(str(i) for i in range(min(max_index, 2) + 1))
+    rc, out, err = run_split([TRUEHDD, "decode", "--loglevel", "error", "--presentation", sel, "--format", "pcm",
+                              "--output-path", base, "--json", thd])
+    res: dict[int, list[str]] = {}
+    try:
+        info = json.loads(out.strip().splitlines()[-1])
+    except Exception:
+        return {}, (err or out)[-400:]
+    for p in info.get("presentations", []):
+        for f in p.get("files", []):
+            if p.get("format") == "pcm" and os.path.exists(f):
+                res[int(p["channels"])] = md5_s24(read_s24(f, int(p["channels"])))
+            if os.path.exists(f):
+                os.remove(f)
+    return res, "" if rc == 0 else (err or out)[-400:]
+
+
+def hzmlp_presentation(thd: str, tmp: str, substream: int) -> tuple[list[str] | None, str]:
+    out = os.path.join(tmp, "hzmlp.pcm")
+    env = dict(os.environ, HZMLP_IN=thd, HZMLP_PRESENTATION=str(substream), HZMLP_OUT=out)
+    p = subprocess.run([HZMLP_DECODE, "--ignored", "--exact", "hzmlp_decode", "--nocapture", "-q"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=1800)
+    log = p.stdout.decode("utf-8", "replace")
+    if p.returncode != 0 or not os.path.exists(out):
+        why = [l for l in log.splitlines() if "Err` value" in l or "panicked" in l]
+        return None, (why[-1] if why else log[-300:]).strip()
+    chans = int(log.split("channels ")[1].split()[0])
+    md5 = md5_s24(read_s24(out, chans))
+    os.remove(out)
+    return md5, ""
+
+
+def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
+    """Every presentation thdcheck decodes, decoded by every decoder, compared in TrueHD channel order."""
+    pres = tc.get("presentations") or []
+    if not pres:
+        return {"agree": False, "why": "thdcheck decoded no presentation"}
+    widest = max(len(p["labels"]) for p in pres)
+    tdd, tdd_log = truehdd_presentations(thd, tmp, len(pres) - 1)
+    out, agree_all = [], True
+    for p in pres:
+        n = len(p["labels"])
+        row: dict = {"channels": " ".join(p["labels"]), "substreams": p["substreams"],
+                     "lossless_checks": p["lossless_checks"]}
+        md5 = {"thdcheck": p["md5"]}
+        # FFmpeg: the widest presentation by default, the others through -downmix.
+        key = None if n == widest else {2: "stereo", 6: "5.1(side)"}.get(n)
+        if n != widest and key is None:
+            row["ffmpeg"] = "cannot select this presentation"
+        else:
+            if key not in ff_cache:
+                ff_cache[key] = ffmpeg_decode(thd, 24, key)
+            dec, chans, layout, _ = ff_cache[key]
+            names = ffmpeg_layout_names(layout)
+            if dec is None or chans != n:
+                row["ffmpeg"] = f"decoded {chans} channels ({layout})"
+            else:
+                m = md5_s24(dec)
+                want = [TRUEHD_TO_FFMPEG.get(l) for l in p["labels"]]
+                if names and len(names) == n and all(w in names for w in want):
+                    md5["ffmpeg"] = [m[names.index(w)] for w in want]
+                else:
+                    md5["ffmpeg"] = m
+                    row["ffmpeg_order"] = f"unmapped ({layout})"
+        if TRUEHDD:
+            if n in tdd:
+                md5["truehdd"] = tdd[n]
+            else:
+                row["truehdd"] = tdd_log or "no presentation with this channel count"
+        if HZMLP_DECODE and os.path.exists(HZMLP_DECODE):
+            m, why = hzmlp_presentation(thd, tmp, max(p["substreams"]))
+            if m:
+                row["hzmlp_same"] = m == p["md5"]
+            else:
+                row["hzmlp"] = why
+        ref = md5["thdcheck"]
+        row["decoders"] = sorted(md5)
+        row["differ"] = {k: ("same audio, other channel order" if sorted(v) == sorted(ref) else "different audio")
+                         for k, v in md5.items() if v != ref}
+        need = {"thdcheck", "ffmpeg"} | ({"truehdd"} if TRUEHDD else set())
+        row["agree"] = not row["differ"] and need <= set(md5)
+        agree_all = agree_all and row["agree"]
+        out.append(row)
+    return {"agree": agree_all, "presentations": out}
+
+
+def truehdd_verify(thd: str) -> dict:
+    if not TRUEHDD:
+        return {"verdict": "not installed"}
+    rc, out, err = run_split([TRUEHDD, "verify", "--json", "--loglevel", "off", "--max-per-rule", "1",
+                              "--summary-only", thd])
+    try:
+        d = json.loads(out.strip().splitlines()[-1])
+    except Exception:
+        return {"verdict": "unreadable", "log_tail": (err or out)[-300:]}
+    return {"verdict": d.get("verdict"), "counts": d.get("counts"), "rules": sorted(d.get("by_rule", {}))}
+
+
+def spdif_pack(thd: str) -> dict:
+    rc, out, err = run_split([FFMPEG, "-hide_banner", "-v", "warning", "-i", thd, "-c", "copy", "-f", "spdif",
+                              "-y", os.devnull])
+    lines = [l.strip() for l in err.splitlines() if l.strip()]
+    return {"ok": rc == 0 and not lines, "rc": rc, "warnings": lines[:5]}
+
+
+def strict_checks(thd: str, tmp: str, ff_cache: dict | None = None) -> dict:
+    tc = thdcheck_run(thd)
+    r = {"thdcheck": tc, "presentations": presentations_check(thd, tc, tmp, {} if ff_cache is None else ff_cache),
+         "truehdd_verify": truehdd_verify(thd), "spdif": spdif_pack(thd)}
+    # Keep results.json small: the per-channel digests are only needed while comparing.
+    for p in tc.get("presentations") or []:
+        p.pop("md5", None)
+    return r
+
+
 # ------------------------------------------------------------------ main
 
 
@@ -261,7 +473,8 @@ def flac_size(wav: str, tmp: str) -> int | None:
 def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, keep: bool) -> dict:
     wav = os.path.join(samples, case["file"])
     work = os.path.join(out_dir, "work", encoder)
-    os.makedirs(work, exist_ok=True)
+    tmp = os.path.join(work, case_name + ".tmp")  # per case, so parallel jobs never share a file
+    os.makedirs(tmp, exist_ok=True)
     thd = os.path.join(work, case_name + ".thd")
     r: dict = {"case": case_name, "encoder": encoder, "layout": case["layout"], "bits": case["bits"],
                "rate": case["rate"], "signal": case["signal"], "frames": case["frames"]}
@@ -299,7 +512,7 @@ def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, ke
                         **compare(src, dec)}
     r["lossless"] = bool(r["ffmpeg_full"].get("ok")) and not r["ffmpeg_full"]["complaints"]
     if TRUEHDD:
-        d2, tlog = truehdd_decode(thd, chans or case["channels"], case["bits"], work)
+        d2, tlog = truehdd_decode(thd, chans or case["channels"], case["bits"], tmp)
         cmp2 = compare(src, d2)
         # truehdd emits TrueHD channel order; an exact match up to a channel
         # permutation is lossless (the permutation is recorded).
@@ -324,10 +537,12 @@ def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, ke
             r["mkv"] = json.loads(out)["streams"][0]
         except Exception:
             r["mkv"] = {"error": out[-300:]}
+    r["strict"] = strict_checks(thd, tmp)
     if not keep:
         for p in (thd, mka):
             if os.path.exists(p):
                 os.remove(p)
+    shutil.rmtree(tmp, ignore_errors=True)
     return r
 
 
@@ -341,40 +556,151 @@ def verdict(r: dict) -> str:
     return "FAIL"
 
 
-def write_report(results: list[dict], out_dir: str, flac: dict) -> None:
+def strict_verdict(r: dict) -> str:
+    """The step-0 checks in one word: thdcheck's verdict, then whether decoders disagree."""
+    st = r.get("strict")
+    if not st:
+        return ""
+    v = st["thdcheck"].get("verdict", "?")
+    v = {"PASS WITH WARNINGS": "PASS-W"}.get(v, v)
+    if not st["presentations"].get("agree"):
+        v += ", decoders differ"
+    if st["truehdd_verify"].get("verdict") not in ("conformant", "not installed"):
+        v += f", truehdd {st['truehdd_verify'].get('verdict')}"
+    if not st["spdif"].get("ok"):
+        v += ", MAT warning"
+    return v
+
+
+def rules_of(r: dict, severity: str) -> list[str]:
+    rules = r.get("strict", {}).get("thdcheck", {}).get("rules", {})
+    return sorted(k for k, (sev, _) in rules.items() if sev == severity)
+
+
+def load_results(path: str) -> list[dict]:
+    op = gzip.open if path.endswith(".gz") else open
+    with op(path, "rt") as f:
+        return json.load(f)
+
+
+def baseline_section(results: list[dict], baseline: list[dict], path: str) -> list[str]:
+    old = {(r["case"], r["encoder"]): verdict(r) for r in baseline}
+    lines = ["## Against the baseline", "", f"Baseline: `{path}`. Verdict column only (checks 1-6).", "",
+             "| encoder | cases compared | same verdict | changed | missing in baseline |", "|---|---|---|---|---|"]
+    changed = []
+    for e in sorted({r["encoder"] for r in results}):
+        rs = [r for r in results if r["encoder"] == e]
+        same = diff = missing = 0
+        for r in rs:
+            k = (r["case"], e)
+            if k not in old:
+                missing += 1
+            elif old[k] == verdict(r):
+                same += 1
+            else:
+                diff += 1
+                changed.append(f"| {r['case']} | {e} | {old[k]} | {verdict(r)} |")
+        lines.append(f"| {e} | {len(rs)} | {same} | {diff} | {missing} |")
+    if changed:
+        lines += ["", "| case | encoder | baseline | now |", "|---|---|---|---|"] + changed
+    return lines + [""]
+
+
+def write_report(results: list[dict], out_dir: str, flac: dict, baseline: tuple[str, list[dict]] | None = None) -> None:
     lines = ["# TrueHD harness report", "",
-             f"FFmpeg: `{FFMPEG}`  truehdd: `{TRUEHDD or 'not installed'}`", ""]
+             f"FFmpeg: `{FFMPEG}`  truehdd: `{TRUEHDD or 'not installed'}`  thdcheck: `{THDCHECK}`  "
+             f"hz-mlp decoder: `{HZMLP_DECODE or 'not built'}`", ""]
     encs = sorted({r["encoder"] for r in results})
-    lines += ["## Summary", "", "| encoder | cases | PASS | FAIL | downmixed | encode fail |", "|---|---|---|---|---|---|"]
+    lines += ["## Summary", "", "Phase 1 checks (lossless in FFmpeg and truehdd, `thd_inspect` clean):", "",
+              "| encoder | cases | PASS | FAIL | downmixed | encode fail |", "|---|---|---|---|---|---|"]
     for e in encs:
         rs = [r for r in results if r["encoder"] == e]
         v = [verdict(r) for r in rs]
         lines.append(f"| {e} | {len(rs)} | {v.count('PASS')} | {v.count('FAIL')} | "
                      f"{sum(x.startswith('DOWNMIXED') for x in v)} | {v.count('ENCODE FAIL')} |")
-    lines += ["", "## Cases", "",
-              "| case | encoder | verdict | substreams (sync, ch, mmc) | 6ch pres | 2ch pres | size vs FLAC | stream errors |",
-              "|---|---|---|---|---|---|---|---|"]
+    lines += ["", "Step 0 checks, on every stream that was written:", "",
+              "| encoder | streams | thdcheck PASS | PASS WITH WARNINGS | FAIL | all presentations agree "
+              "| truehdd verify conformant | MAT packs clean |", "|---|---|---|---|---|---|---|---|"]
+    for e in encs:
+        rs = [r for r in results if r["encoder"] == e and r.get("strict")]
+        tv = [r["strict"]["thdcheck"].get("verdict") for r in rs]
+        lines.append(f"| {e} | {len(rs)} | {tv.count('PASS')} | {tv.count('PASS WITH WARNINGS')} | {tv.count('FAIL')} | "
+                     f"{sum(bool(r['strict']['presentations'].get('agree')) for r in rs)} | "
+                     f"{sum(r['strict']['truehdd_verify'].get('verdict') == 'conformant' for r in rs)} | "
+                     f"{sum(bool(r['strict']['spdif'].get('ok')) for r in rs)} |")
+    lines += ["", "thdcheck rules hit (streams per rule):", "", "| encoder | severity | rule | streams |",
+              "|---|---|---|---|"]
+    for e in encs:
+        for sev in ("error", "warning"):
+            cnt: dict[str, int] = {}
+            for r in results:
+                if r["encoder"] == e:
+                    for k in rules_of(r, sev):
+                        cnt[k] = cnt.get(k, 0) + 1
+            for k in sorted(cnt, key=lambda k: -cnt[k]):
+                lines.append(f"| {e} | {sev} | `{k}` | {cnt[k]} |")
+    lines.append("")
+    if baseline:
+        lines += baseline_section(results, baseline[1], baseline[0])
+    lines += ["## Cases", "",
+              "| case | encoder | verdict | thdcheck, step 0 checks | substreams (sync, ch, mmc) | 6ch pres | 2ch pres "
+              "| size vs FLAC | stream errors |",
+              "|---|---|---|---|---|---|---|---|---|"]
     for r in results:
         st = r.get("stream", {})
         subs = "; ".join(f"{s['sync']} {s['channels'][0]}-{s['channels'][1]} m{s['max_matrix_channel']}"
                          for s in st.get("substreams", [])) if st.get("substreams") else ""
         fl = flac.get(r["case"])
         vs = f"{r['size']['bytes'] / fl:.3f}" if fl and "size" in r else ""
-        lines.append(f"| {r['case']} | {r['encoder']} | {verdict(r)} | {subs} | "
+        lines.append(f"| {r['case']} | {r['encoder']} | {verdict(r)} | {strict_verdict(r)} | {subs} | "
                      f"{r.get('pres_6ch', {}).get('status', '')} | {r.get('pres_2ch', {}).get('status', '')} | "
                      f"{vs} | {st.get('errors', '')} |")
     with open(os.path.join(out_dir, "report.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
 
 
+def job(args: tuple) -> tuple[str, str, object]:
+    kind, name, case, samples, out, enc, keep = args
+    if kind == "flac":
+        tmp = os.path.join(out, "work", "flac", name)
+        os.makedirs(tmp, exist_ok=True)
+        size = flac_size(os.path.join(samples, case["file"]), tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+        return kind, name, size
+    return kind, name, one(name, case, samples, out, enc, keep)
+
+
+def check_stream(thd: str, out_dir: str) -> int:
+    """Checks 7-9 on a stream that has no source WAV (Dolby's references)."""
+    tmp = os.path.join(out_dir, "work", "check-" + os.path.basename(thd))
+    os.makedirs(tmp, exist_ok=True)
+    r = strict_checks(thd, tmp)
+    shutil.rmtree(tmp, ignore_errors=True)
+    print(json.dumps(r, indent=1))
+    p = r["presentations"]
+    ok = (r["thdcheck"].get("verdict") == "PASS" and p.get("agree")
+          and r["truehdd_verify"].get("verdict") in ("conformant", "not installed") and r["spdif"]["ok"])
+    print(f"{os.path.basename(thd)}: thdcheck {r['thdcheck'].get('verdict')}, "
+          f"{len(p.get('presentations', []))} presentations "
+          f"{'identical in ' + ', '.join(p['presentations'][0]['decoders']) if p.get('agree') else 'DIFFER'}, "
+          f"truehdd verify {r['truehdd_verify'].get('verdict')}, MAT {'clean' if r['spdif']['ok'] else 'WARNS'}"
+          f" -> {'OK' if ok else 'NOT OK'}", file=sys.stderr)
+    return 0 if ok else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("samples")
+    ap.add_argument("samples", nargs="?")
     ap.add_argument("out")
     ap.add_argument("--encoder", default="ffmpeg")
     ap.add_argument("--filter", default="")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    ap.add_argument("--baseline", help="results.json[.gz] of an earlier run to compare verdicts with")
+    ap.add_argument("--check-stream", metavar="THD", help="run checks 7-9 on this stream and exit")
     a = ap.parse_args()
+    if a.check_stream:
+        return check_stream(a.check_stream, a.out)
     with open(os.path.join(a.samples, "manifest.json")) as f:
         manifest = json.load(f)
     os.makedirs(a.out, exist_ok=True)
@@ -383,20 +709,37 @@ def main() -> int:
         if e not in ENCODERS or not ENCODERS[e][1]():
             print(f"encoder {e} not available", file=sys.stderr)
             return 2
-    results, flac = [], {}
-    tmp = os.path.join(a.out, "work")
-    os.makedirs(tmp, exist_ok=True)
     names = [n for n in sorted(manifest) if a.filter in n]
-    for i, name in enumerate(names):
-        case = manifest[name]
-        flac[name] = flac_size(os.path.join(a.samples, case["file"]), tmp)
-        for e in encs:
-            r = one(name, case, a.samples, a.out, e, a.keep)
-            results.append(r)
-            print(f"[{i + 1}/{len(names)}] {e:16s} {verdict(r):18s} {name}", file=sys.stderr)
+    # A 5-minute 7.1 case holds several gigabytes of decoded PCM per job, so
+    # big cases run one at a time and the rest in parallel.
+    big = [n for n in names if manifest[n]["frames"] * manifest[n]["channels"] > 20_000_000]
+    small = [n for n in names if n not in big]
+    results, flac, done = [], {}, 0
+
+    def batch(ns: list[str], workers: int) -> None:
+        nonlocal done
+        jobs = [("flac", n, manifest[n], a.samples, a.out, None, a.keep) for n in ns]
+        jobs += [("enc", n, manifest[n], a.samples, a.out, e, a.keep) for n in ns for e in encs]
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+            for fut in concurrent.futures.as_completed([pool.submit(job, j) for j in jobs]):
+                kind, name, val = fut.result()
+                if kind == "flac":
+                    flac[name] = val
+                    continue
+                results.append(val)
+                done += 1
+                print(f"[{done}/{len(names) * len(encs)}] {val['encoder']:16s} {verdict(val):18s} "
+                      f"{strict_verdict(val):28s} {name}", file=sys.stderr, flush=True)
+
+    if big:
+        batch(big, 1)
+    if small:
+        batch(small, max(1, a.jobs))
+    results.sort(key=lambda r: (r["case"], r["encoder"]))
     with open(os.path.join(a.out, "results.json"), "w") as f:
         json.dump(results, f, indent=1)
-    write_report(results, a.out, flac)
+    base = (a.baseline, load_results(a.baseline)) if a.baseline else None
+    write_report(results, a.out, flac, base)
     return 0
 
 

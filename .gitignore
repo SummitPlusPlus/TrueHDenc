@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 tests/out/
 *.log
+target/
+*.whl

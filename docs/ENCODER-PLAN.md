@@ -158,7 +158,9 @@ steps 1 to 5, where a mistake costs every later step. The rest runs on Opus 5.5.
 - Harness: `thdenc` as an encoder, the `thdcheck` verdict on every stream, and
   every presentation decoded in FFmpeg, truehdd and `thdcheck` and compared.
   truehdd moves to its current release (0.7.2 at the time of writing; the harness
-  pins 0.6.3).
+  pins 0.6.3). *Step 0 found that 0.7.2 is the version of truehdd's `truehd`
+  library on its main branch; the newest release of the program is tag 0.6.4
+  (library 0.7.4), which the harness now builds.*
 - Test corpus: the existing generator, plus stress cases (all channels at full
   scale in phase, full-scale noise, digital silence, silence followed by a burst,
   16-bit audio in a 24-bit track, lengths that are not a whole number of access
