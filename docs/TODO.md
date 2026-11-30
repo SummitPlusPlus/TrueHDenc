@@ -34,6 +34,8 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [ ] Build the encoder `thdenc` as laid out in `docs/ENCODER-PLAN.md` (steps 0 to 9, each
       with its gate, grouped into phases A to D). Chris releases one phase at a time;
       phase A (steps 0-2) released 2026-11-30. Step 0 (test bench, skeleton, CI) done.
+      Step 1 (bitstream core: mono and stereo, stored without compression, every check
+      word, library interface) done; findings in `docs/research/step1-bitstream-core.md`.
       Each step's thread fills in the step log at the end of that file.
 - [x] Arc test runner `tools/arc-monitor/` (bundled mpv, logs Sonos `HTAudioIn`): worked on
       the HTPC 2026-11-30. Next kits need a video that matches the audio.
@@ -43,4 +45,6 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [x] Decide where long runs go: GitHub Actions from a pushed branch (Chris, 2026-11-30).
       `.github/workflows/ci.yml` runs Rust tests on Linux, a Windows build check and the
       harness; "Run workflow" with full=true runs the whole corpus.
+- [ ] Report to truehdd: `decode` keeps the end-of-stream padding when the last access unit
+      carries a restart header (`docs/research/step1-bitstream-core.md`, section 6).
 - [ ] Build the app and `thdenc.exe` in CI and publish releases as a zip (encoder step 8).

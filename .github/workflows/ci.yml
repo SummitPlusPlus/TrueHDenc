@@ -2,7 +2,8 @@
 #
 # Every pull request (and pushes to main): Rust tests on Linux, a Windows build check, and
 # the harness on the quick sets (stress, real audio, awkward lengths) with every
-# encoder, plus both Dolby references through all strict checks.
+# encoder, plus both Dolby references through all strict checks. tests/gate.py
+# then fails the run if a case of our own encoder misses its gate.
 # "Run workflow" with full=true runs the whole corpus (phase 1's 320 cases and
 # the new ones) and compares the verdicts with the phase 1 baseline.
 name: CI
@@ -160,6 +161,13 @@ jobs:
           python3 tests/harness.py out/samples out/harness --encoder thdenc,ffmpeg,harlettizer,subwoofa \
             --baseline docs/research/baseline-2026-11-30/results.json.gz
           sed -n '1,/^## Cases/p' out/harness/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Encoder gate (every mono and stereo case of thdenc)
+        run: |
+          rc=0
+          python3 tests/gate.py out/harness/results.json --layouts mono,stereo > out/harness/gate.txt || rc=$?
+          cat out/harness/gate.txt
+          { echo '## Encoder gate'; echo '```'; cat out/harness/gate.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -167,4 +175,5 @@ jobs:
           path: |
             out/harness/report.md
             out/harness/results.json
+            out/harness/gate.txt
             out/refs/*.json

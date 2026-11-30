@@ -138,11 +138,19 @@ The price: we may never copy code from hz-mlp or subwoofa (GPL-3) or from FFmpeg
 Sketch of the library call, fixed in step 1:
 
 ```rust
-let mut enc = thdenc::Encoder::new(Config { layout, sample_rate, bit_depth, threads }, file)?;
-enc.on_progress(|done, total| { /* progress bar */ });
-enc.write(&pcm)?;              // returns Err(Cancelled) once the cancel flag is set
+let mut config = thdenc::Config::new(layout, sample_rate, bit_depth);
+config.total_frames = Some(frames);            // optional, for the progress total
+let mut enc = thdenc::Encoder::new(config, file)?;   // file: Write + Seek
+enc.on_progress(|p: thdenc::Progress| { /* p.frames_done, p.frames_total */ });
+let stop = enc.cancel_handle();                // Clone + Send: stop.cancel() from the UI thread
+enc.write(&pcm)?;              // interleaved i32; Err(Cancelled) once the handle was used
 let summary = enc.finish()?;   // schedules, stamps, returns size, peak rate, FIFO figures
 ```
+
+This is the interface as built in step 1 (`encoder/thdenc/src/encoder.rs`).
+The sink must be seekable because `finish` stamps fields in every major sync.
+On `Cancelled` or any other error the caller deletes the unfinished file, as
+`thdenc-cli` does.
 
 ## The steps
 

@@ -18,7 +18,8 @@ Sets:
   stress   mono, stereo, 5.1, 7.1: every channel at full scale and in phase
            (square, sine, noise), digital silence, silence then a full-scale
            burst, 16-bit audio in a 24-bit track; mono and stereo at lengths
-           that are not a whole number of access units
+           that are not a whole number of access units, and at every sample
+           rate
   real     the PCM of real discs, decoded by FFmpeg from tests/reference/:
            Dolby's TrueHD 7.1, DTS-HD MA 7.1 and the DTS:X clip's 7.1 bed
            (needs $FFMPEG, default build/ffmpeg-linux/install/bin/ffmpeg)
@@ -229,6 +230,10 @@ def cases(which: str):
         for lay in ("mono", "stereo"):
             for frames in (1, au - 1, au + 1, au * 128 + 7):
                 yield dict(layout=lay, bits=24, rate=48000, signal="white", frames=frames, set="stress")
+            # Every other sample rate (the "rates" set covers 5.1 and 7.1 only).
+            for rate in RATES:
+                if rate != 48000:
+                    yield dict(layout=lay, bits=24, rate=rate, signal="white", seconds=1.0, set="stress")
     if which in ("real", "all"):
         for label, clip, lay in REAL:
             yield dict(layout=lay, bits=24, rate=48000, signal=label, clip=clip, set="real")
