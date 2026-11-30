@@ -334,6 +334,7 @@ def thdcheck_run(thd: str) -> dict:
     for p in d.get("facts", {}).get("Decoded presentations (from the channel ranges)", []):
         pres.append({"substreams": [int(x) for x in str(p["substreams"]).split("+")],
                      "labels": p["channels"].split(), "lossless_checks": p.get("lossless checks"),
+                     "samples": p.get("samples decoded"),
                      "md5": p.get("pcm md5 per channel")})
     return {"verdict": d["verdict"], "errors": d["errors"], "warnings": d["warnings"], "rc": rc,
             "seconds": round(time.monotonic() - t0, 3),
@@ -341,26 +342,40 @@ def thdcheck_run(thd: str) -> dict:
             "presentations": pres}
 
 
-def truehdd_presentations(thd: str, tmp: str, max_index: int) -> tuple[dict[int, list[str]], str]:
-    """Decode every presentation up to 8ch with truehdd; channel count -> per-channel MD5."""
+def truehdd_presentations(thd: str, tmp: str, max_index: int,
+                          lengths: dict[int, int]) -> tuple[dict[int, list[str]], dict[int, int], str]:
+    """Decode every presentation up to 8ch with truehdd; channel count -> per-channel MD5.
+
+    truehdd sometimes keeps the padding of the last access unit that the
+    end-of-stream marker says to drop (phase 1 saw it on very short inputs).
+    Its output is cut to `lengths` (thdcheck's sample count) and the number
+    of extra samples is returned, so that is reported apart from real
+    differences."""
     if not TRUEHDD:
-        return {}, "truehdd not installed"
+        return {}, {}, "truehdd not installed"
     base = os.path.join(tmp, "thdd")
     sel = ",".join(str(i) for i in range(min(max_index, 2) + 1))
     rc, out, err = run_split([TRUEHDD, "decode", "--loglevel", "error", "--presentation", sel, "--format", "pcm",
                               "--output-path", base, "--json", thd])
     res: dict[int, list[str]] = {}
+    extra: dict[int, int] = {}
     try:
         info = json.loads(out.strip().splitlines()[-1])
     except Exception:
-        return {}, (err or out)[-400:]
+        return {}, {}, (err or out)[-400:]
     for p in info.get("presentations", []):
         for f in p.get("files", []):
             if p.get("format") == "pcm" and os.path.exists(f):
-                res[int(p["channels"])] = md5_s24(read_s24(f, int(p["channels"])))
+                n = int(p["channels"])
+                x = read_s24(f, n)
+                want = lengths.get(n)
+                if want is not None and x.shape[0] > want:
+                    extra[n] = x.shape[0] - want
+                    x = x[:want]
+                res[n] = md5_s24(x)
             if os.path.exists(f):
                 os.remove(f)
-    return res, "" if rc == 0 else (err or out)[-400:]
+    return res, extra, "" if rc == 0 else (err or out)[-400:]
 
 
 def hzmlp_presentation(thd: str, tmp: str, substream: int) -> tuple[list[str] | None, str]:
@@ -384,7 +399,8 @@ def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
     if not pres:
         return {"agree": False, "complete": False, "why": "thdcheck decoded no presentation"}
     widest = max(len(p["labels"]) for p in pres)
-    tdd, tdd_log = truehdd_presentations(thd, tmp, len(pres) - 1)
+    tdd, tdd_extra, tdd_log = truehdd_presentations(thd, tmp, len(pres) - 1,
+                                                    {len(p["labels"]): p["samples"] for p in pres})
     out, agree_all, complete_all = [], True, True
     for p in pres:
         n = len(p["labels"])
@@ -413,6 +429,8 @@ def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
         if TRUEHDD:
             if n in tdd:
                 md5["truehdd"] = tdd[n]
+                if n in tdd_extra:
+                    row["truehdd_extra_samples"] = tdd_extra[n]
             else:
                 row["truehdd"] = tdd_log or "no presentation with this channel count"
         if HZMLP_DECODE and os.path.exists(HZMLP_DECODE):
@@ -450,7 +468,7 @@ def truehdd_verify(thd: str) -> dict:
 
 
 def spdif_pack(thd: str) -> dict:
-    rc, out, err = run_split([FFMPEG, "-hide_banner", "-v", "warning", "-i", thd, "-c", "copy", "-f", "spdif",
+    rc, out, err = run_split([FFMPEG, "-hide_banner", "-v", "warning", "-f", "truehd", "-i", thd, "-c", "copy", "-f", "spdif",
                               "-y", os.devnull])
     lines = [l.strip() for l in err.splitlines() if l.strip()]
     return {"ok": rc == 0 and not lines, "rc": rc, "warnings": lines[:5]}

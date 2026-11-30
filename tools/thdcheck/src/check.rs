@@ -520,6 +520,14 @@ pub fn check(data: &[u8], opts: &Options) -> Report {
             let mut acc = sub.lossless_acc;
             let mut bits = 0u32;
             let mut pcm = [0u8; MAX_CH * 3];
+            // The end-of-stream marker can say that the last samples of this
+            // access unit are padding (zero_samples, Dolby 2018 §4.6.4). They
+            // still count for the lossless check but are not output, as in
+            // FFmpeg and truehdd, so the PCM digests match theirs.
+            let keep = match terms.get(t).copied().flatten() {
+                Some(Terminator::ZeroSamples(z)) => n.saturating_sub(z as usize),
+                _ => n,
+            };
             for (i, row) in buf.iter().take(n).enumerate() {
                 let o = &mut top.out[i];
                 for mat_ch in 0..=mmc {
@@ -527,6 +535,9 @@ pub fn check(data: &[u8], opts: &Options) -> Report {
                     acc ^= ((sample & 0xFF_FFFF) as u32) << (mat_ch & 7);
                     bits |= (sample ^ (sample >> 31)) as u32;
                     o[h.ch_assign[mat_ch]] = sample;
+                }
+                if i >= keep {
+                    continue;
                 }
                 for (c, v) in o.iter().take(mmc + 1).enumerate() {
                     let b = [*v as u8, (*v >> 8) as u8, (*v >> 16) as u8];
@@ -537,7 +548,7 @@ pub fn check(data: &[u8], opts: &Options) -> Report {
             }
             sub.lossless_acc = acc;
             top.out_len = n;
-            top.samples += n as u64;
+            top.samples += keep as u64;
             if !top.max_bits_reported && h.max_bits < 32 && bits >> h.max_bits != 0 {
                 top.max_bits_reported = true;
                 rep.add(
