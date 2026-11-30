@@ -4,7 +4,7 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added with the new reference clips).
 
 ## Targets
 
@@ -32,8 +32,10 @@ Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet).
 | DTS 5.1 (core) | 5.1, lossy | ✅ 5.1 / 24-bit | ⚠️ 5.1 | As above: decode with `-flags bitexact`. TrueHD caveat as for DTS-HD MA 5.1 |
 | Dolby TrueHD 7.1 | 7.1, 24-bit | ✅ 7.1 / 24-bit | ➖ | The Arc plays it natively; FLAC only if wanted for another player |
 | Dolby TrueHD + Atmos | the 7.1 fallback layer only | ⚠️ 7.1 | ➖ | Keep the original: re-encoding loses the Atmos objects. FLAC is a bit-exact copy of the 7.1 fallback |
-| Dolby Digital Plus + Atmos (E-AC-3 JOC) | the 5.1 bed only, lossy | ❌ | ➖ | The Arc plays DD+ Atmos natively; converting would only lose the Atmos objects |
+| Dolby Digital Plus + Atmos (E-AC-3 JOC) | the bed only (5.1 or 7.1), lossy | ❌ | ➖ | The Arc plays DD+ Atmos natively; converting would only lose the Atmos objects. Clips with both 5.1 beds (streaming style) and 7.1 beds (Blu-ray style, AC-3 core + dependent substream) decode cleanly |
+| Dolby Digital Plus (E-AC-3) 5.1 / 7.1 | 5.1 or 7.1, lossy | ❌ | ➖ | The Arc plays DD+ natively (Sonos users report the app showing "Dolby Digital Plus 7.1"); no point converting |
 | Dolby Digital (AC-3) 5.1 | 5.1, lossy | ❌ | ➖ | The Arc plays it natively |
+| Dolby Digital Surround EX (AC-3) | 5.1; the back centre is matrixed into the surrounds | ❌ | ➖ | A 6.1 track can only be derived by matrix-decoding, which is not lossless; play the original. Flagged and unflagged clips both decode as 5.1 |
 
 ## How each mark was checked
 
@@ -42,4 +44,4 @@ Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet).
   The 32-bit PCM of the source decode and the FLAC decode were byte-identical,
   and the FLAC kept the layout and 24-bit depth.
 - TrueHD rows: `tests/harness.py` baseline (see `docs/research/`).
-- The AC-3 row is from the Arc Ultra's published format support, not from a test clip.
+- (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.
