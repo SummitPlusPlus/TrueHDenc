@@ -1,0 +1,63 @@
+warning  restart_header.invalid_hires_output_timing     au 640 @0x7BA8+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+warning  restart_header.invalid_hires_output_timing     au 640 @0x7BC2+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+warning  restart_header.invalid_hires_output_timing     au 640 @0x7BFC+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+fatal    block.huff_lsbs_too_large                      au 1800 @0x14004+3
+         huff_lsbs[1] = 8 exceeds max_lsbs 0
+fatal    block.huff_lsbs_too_large                      au 2000 @0x16F70+3
+         huff_lsbs[1] = 8 exceeds max_lsbs 0
+fatal    block.huff_lsbs_too_large                      au 3600 @0x28DD0+3
+         huff_lsbs[0] = 9 exceeds max_lsbs 0
+
+  block.huff_lsbs_too_large: 3 shown, 121 suppressed (au 1800 .. 71600, 124 access units)
+  restart_header.invalid_hires_output_timing: 3 shown, 138 suppressed (au 640 .. 70144, 47 access units)
+
+Verification Summary
+====================
+
+Stream Information
+  Input                       thd/B2.thd
+  Format Sync                 FBA (F8726FBA)
+  Sampling rate               48000 Hz
+  Number of substreams        3
+  substream_info              0x7C
+
+Stream Measurements
+  Access units                62271
+  Frames extracted            72000
+  Duration                    00:00:51.892
+  Access unit size            54.64 bytes average, 374 bytes maximum
+  Maximum data rate           3590.4 kbps, at access unit 128
+  Maximum FIFO latency        40 samples (0.833 ms)
+
+Substream Properties
+                                      ss0        ss1        ss2
+  Restart sync word                  31EA       31EA       31EB
+  Channels                           0..1       2..5       6..7
+  Max matrix channel                    1          5          7
+  Maximum FIFO depth                  212        268        176
+  Allowed FIFO depth                30000      60000      30000
+
+Cumulative FIFO Depth
+                                   stream   overhead      total    allowed
+  2-channel decoder                   212         46        258      30000
+  6-channel decoder                   478         52        530      90000
+  8-channel decoder                   630         58        688     120000
+  16-channel decoder                            no 16-channel presentation
+  Whole stream                        630         58        688     120000
+
+Disc Format Validity
+  DVD-Audio                   no
+  HD DVD-Video                yes
+  BluRay                      yes
+
+Diagnostics
+  Fatal                       124
+  Errors                      0
+  Warnings                    141
+  Info                        0
+  Verdict                     NON-CONFORMANT (worst: fatal)
+
+Error: stream is non-conformant: 265 diagnostics, worst fatal

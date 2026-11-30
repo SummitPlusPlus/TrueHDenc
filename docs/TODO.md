@@ -16,9 +16,16 @@ The project's open work. Tick an item off in the same PR that finishes it.
 
 ## Encoder (part 1)
 
-- [ ] Arc Ultra listening test with the clips in the project's `arc-test/` folder.
-      The result decides encoder phase 2: if the Arc rejects or mis-plays 7.1 TrueHD,
-      7.1 sources get FLAC only.
+- [x] Arc test 1 (`arc-test/`): A and B TrueHD 7.1 silent, C FLAC 7.1 plays (2026-11-30).
+- [ ] Arc test 2 (`arc-test-2/` in the project files, `docs/research/arc-test-2.md`):
+      Chris listens and fills in `RESULT-SHEET.md`. Kit built 2026-11-30.
+- [ ] Strict TrueHD checker on top of `truehdd verify` (high effort), awaiting GO. Proposed in the
+      phase 2 plan: https://claude.ai/artifact/Dv24ryeQCutgmXvoowAegt
+- [ ] After test 2: choose the encoder base (extend hz-mlp as a separate GPL-3 program,
+      patch FFmpeg, or FLAC only for 7.1), then the encoder threads (high effort):
+      3-substream 0x7C layout with folds; Dolby metadata, DEE timing and limits;
+      Windows build; Arc test 3 with our own encoder.
+- [ ] Optional: Arc input-format logger (Sonos `HTAudioIn` poll + mpv log) for the HTPC.
 
 ## Build and release
 
