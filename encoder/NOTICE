@@ -3,10 +3,15 @@ Copyright 2026 the DTS-To-TrueHD authors
 
 Licensed under the Apache License, Version 2.0 (see LICENSE in this folder).
 
-This product contains no third-party code as of step 0 of
+This product contains no third-party code as of step 1 of
 docs/ENCODER-PLAN.md. Code taken or adapted from other Apache-2.0 projects
 (truehdd is the only one the plan allows) is credited here when it is added,
 with the project, its copyright line and the files it went into.
+
+Acknowledgement: the layout of the high-resolution output timing field that
+thdenc/src/restart.rs writes is not in Dolby's public documents. It was
+worked out by the truehdd project (https://github.com/truehdd/truehdd,
+Apache-2.0, truehd/src/utils/timing.rs). No truehdd code is included.
 
 Dolby, Dolby TrueHD and Dolby Atmos are trademarks of Dolby Laboratories.
 This project is not affiliated with or endorsed by Dolby Laboratories.

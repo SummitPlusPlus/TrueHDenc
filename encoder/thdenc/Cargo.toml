@@ -13,3 +13,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+# Tests only: our strict checker judges every stream the tests write. It
+# shares no code with the encoder and is not part of the library.
+[dev-dependencies]
+thdcheck = { path = "../../tools/thdcheck" }

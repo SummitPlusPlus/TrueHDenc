@@ -1,0 +1,571 @@
+//! The encoder: PCM in, access units out.
+
+use std::io::{Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use crate::bits::BitWriter;
+use crate::block;
+use crate::check::LosslessCheck;
+use crate::format::{Format, Layout, MAJOR_SYNC_INTERVAL};
+use crate::restart::{HiresTiming, RestartHeader, SyncWord};
+use crate::sync::MajorSync;
+use crate::unit;
+use crate::Error;
+
+/// What to encode.
+///
+/// Build one with [`Config::new`] and change the public fields as needed; the
+/// struct will grow fields in later versions.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Config {
+    /// Channel layout, which also fixes the order of the interleaved input.
+    pub layout: Layout,
+    /// 44,100, 48,000, 88,200, 96,000, 176,400 or 192,000 Hz.
+    pub sample_rate: u32,
+    /// Bits per input sample, 16 to 24. The stream always carries 24-bit
+    /// words; shorter samples are stored in the upper bits.
+    pub bit_depth: u8,
+    /// Worker threads. Reserved: encoding is single-threaded until restart
+    /// intervals are encoded in parallel (docs/ENCODER-PLAN.md, step 5).
+    pub threads: usize,
+    /// Sample frames the caller expects to write, if known. Only passed
+    /// through to the progress callback.
+    pub total_frames: Option<u64>,
+}
+
+impl Config {
+    /// A configuration with one thread and no expected length.
+    pub fn new(layout: Layout, sample_rate: u32, bit_depth: u8) -> Self {
+        Self { layout, sample_rate, bit_depth, threads: 1, total_frames: None }
+    }
+}
+
+/// Passed to the progress callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Progress {
+    /// Sample frames encoded so far.
+    pub frames_done: u64,
+    /// [`Config::total_frames`].
+    pub frames_total: Option<u64>,
+}
+
+/// Asks a running encoder to stop. Cheap to clone and safe to use from
+/// another thread.
+#[derive(Debug, Clone)]
+pub struct CancelHandle(Arc<AtomicBool>);
+
+impl CancelHandle {
+    /// Ask the encoder to stop. It notices at the next restart interval
+    /// (about 0.1 s of audio): [`Encoder::write`] and [`Encoder::finish`]
+    /// then return [`Error::Cancelled`].
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`cancel`](Self::cancel) was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// What [`Encoder::finish`] reports about the finished stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Summary {
+    /// Sample frames of audio in the stream.
+    pub frames: u64,
+    /// Sample frames of silence added to complete the last access unit. The
+    /// end-of-stream marker tells a decoder to drop them.
+    pub padding_frames: u32,
+    /// Access units written.
+    pub access_units: u64,
+    /// Access units that carry a major sync.
+    pub major_syncs: u64,
+    /// Length of the stream in bytes.
+    pub bytes: u64,
+    /// Largest access unit in bytes.
+    pub largest_access_unit: u32,
+    /// `peak_data_rate` as written into every major sync, in units of 1/16
+    /// bit per sample period.
+    pub peak_data_rate: u32,
+    /// The same rate in bits per second.
+    pub peak_bits_per_second: u64,
+    /// Longest time an access unit waits in the decoder's FIFO, in samples.
+    pub fifo_delay_samples: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Running,
+    Cancelled,
+    Failed,
+}
+
+type ProgressFn = Box<dyn FnMut(Progress) + Send>;
+
+/// Encodes PCM into a Dolby TrueHD elementary stream.
+///
+/// ```no_run
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use thdenc::{Config, Encoder, Layout};
+/// let file = std::io::BufWriter::new(std::fs::File::create("out.thd")?);
+/// let mut enc = Encoder::new(Config::new(Layout::Stereo, 48_000, 24), file)?;
+/// enc.on_progress(|p| eprintln!("{} frames", p.frames_done));
+/// let cancel = enc.cancel_handle(); // hand this to the Stop button
+/// # let pcm: Vec<i32> = Vec::new();
+/// enc.write(&pcm)?; // interleaved samples, as often as needed
+/// let summary = enc.finish()?;
+/// # let _ = (cancel, summary);
+/// # Ok(()) }
+/// ```
+///
+/// The sink has to seek because some fields of a stream are known only at its
+/// end: `finish` goes back and writes them. Until `finish` has returned `Ok`
+/// the sink does not hold a valid stream, and after an error or a cancel the
+/// caller should delete what was written.
+pub struct Encoder<W: Write + Seek> {
+    format: Format,
+    total_frames: Option<u64>,
+    sink: W,
+    /// Sink position of the stream's first byte.
+    base: u64,
+    /// Bytes handed to the sink so far.
+    written: u64,
+    /// Access units of the current restart interval, not yet handed over.
+    out: Vec<u8>,
+    /// Input not yet in an access unit: interleaved 24-bit values. At least
+    /// one sample frame is held back, because the last access unit of the
+    /// stream is written differently and only `finish` knows which it is.
+    pending: Vec<i32>,
+    frames_in: u64,
+    access_units: u64,
+    /// Lossless check of the restart interval being written.
+    lossless: LosslessCheck,
+    hires: HiresTiming,
+    /// Stream offsets of every `major_sync_info()`.
+    major_sync_offsets: Vec<u64>,
+    /// Highest rate any access unit needs so far, see `encode_unit`.
+    peak: u32,
+    largest_unit: usize,
+    progress: Option<ProgressFn>,
+    cancel: Arc<AtomicBool>,
+    state: State,
+}
+
+impl<W: Write + Seek> Encoder<W> {
+    /// Start a stream at the sink's current position.
+    pub fn new(config: Config, mut sink: W) -> Result<Self, Error> {
+        let format = Format::new(config.layout, config.sample_rate, config.bit_depth)?;
+        let base = sink.stream_position()?;
+        Ok(Self {
+            format,
+            total_frames: config.total_frames,
+            sink,
+            base,
+            written: 0,
+            out: Vec::with_capacity(64 * 1024),
+            pending: Vec::new(),
+            frames_in: 0,
+            access_units: 0,
+            lossless: LosslessCheck::default(),
+            hires: HiresTiming::new(),
+            major_sync_offsets: Vec::new(),
+            peak: 0,
+            largest_unit: 0,
+            progress: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            state: State::Running,
+        })
+    }
+
+    /// Call `callback` once per restart interval (128 access units, about
+    /// 0.1 s of audio) and once more when the stream is finished.
+    pub fn on_progress(&mut self, callback: impl FnMut(Progress) + Send + 'static) {
+        self.progress = Some(Box::new(callback));
+    }
+
+    /// A handle that stops this encoder.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        CancelHandle(self.cancel.clone())
+    }
+
+    /// Encode more audio.
+    ///
+    /// `samples` holds whole sample frames, interleaved in the order of the
+    /// configured [`Layout`], each sample a signed number of
+    /// [`Config::bit_depth`] bits. Any number of frames may be passed per
+    /// call.
+    pub fn write(&mut self, samples: &[i32]) -> Result<(), Error> {
+        self.check_state()?;
+        let channels = self.format.channels;
+        if samples.len() % channels != 0 {
+            return Err(Error::PartialFrame { samples: samples.len(), channels });
+        }
+        let (depth, shift) = (self.format.bit_depth, self.format.input_shift);
+        if let Some(&value) = samples.iter().find(|&&s| s >> (depth - 1) != 0 && s >> (depth - 1) != -1) {
+            return Err(Error::SampleOutOfRange { value, bit_depth: depth as u8 });
+        }
+        self.pending.extend(samples.iter().map(|&s| s << shift));
+        self.frames_in += (samples.len() / channels) as u64;
+
+        let unit_len = self.format.values_per_au();
+        let pending = std::mem::take(&mut self.pending);
+        let mut done = 0;
+        let mut result = Ok(());
+        while pending.len() - done > unit_len {
+            result = self.encode_unit(&pending[done..done + unit_len], None);
+            if result.is_err() {
+                break;
+            }
+            done += unit_len;
+        }
+        self.pending = pending;
+        self.pending.drain(..done);
+        self.track(result)
+    }
+
+    /// Write the last access unit, fill in the fields that depend on the
+    /// whole stream, and flush the sink.
+    pub fn finish(mut self) -> Result<Summary, Error> {
+        self.check_state()?;
+        let result = self.finish_stream();
+        self.track(result)
+    }
+
+    fn finish_stream(&mut self) -> Result<Summary, Error> {
+        if self.pending.is_empty() {
+            return Err(Error::NoAudio);
+        }
+        let channels = self.format.channels;
+        let mut last = std::mem::take(&mut self.pending);
+        let padding = (self.format.values_per_au() - last.len()) / channels;
+        last.resize(self.format.values_per_au(), 0);
+        self.encode_unit(&last, Some(padding))?;
+        self.hand_over()?;
+
+        let major_sync = MajorSync::new(&self.format, 1, self.peak).to_bytes();
+        for &offset in &self.major_sync_offsets {
+            self.sink.seek(SeekFrom::Start(self.base + offset))?;
+            self.sink.write_all(&major_sync)?;
+        }
+        self.sink.seek(SeekFrom::Start(self.base + self.written))?;
+        self.sink.flush()?;
+        self.report_progress(self.frames_in);
+
+        Ok(Summary {
+            frames: self.frames_in,
+            padding_frames: padding as u32,
+            access_units: self.access_units,
+            major_syncs: self.major_sync_offsets.len() as u64,
+            bytes: self.written,
+            largest_access_unit: self.largest_unit as u32,
+            peak_data_rate: self.peak,
+            peak_bits_per_second: u64::from(self.peak) * u64::from(self.format.sample_rate) / 16,
+            fifo_delay_samples: self.format.samples_per_au as u32,
+        })
+    }
+
+    /// Encode one access unit from `samples` (one full frame of interleaved
+    /// 24-bit values). `end_of_stream` is set for the last unit of the stream
+    /// and gives the sample periods of padding at its end.
+    fn encode_unit(&mut self, samples: &[i32], end_of_stream: Option<usize>) -> Result<(), Error> {
+        let format = self.format;
+        let spa = format.samples_per_au;
+        let major = self.access_units % MAJOR_SYNC_INTERVAL == 0;
+        if major {
+            // A restart interval is complete: the point where a cancel is
+            // noticed, finished units go to the sink, and progress is told.
+            if self.cancel.load(Ordering::Relaxed) {
+                self.state = State::Cancelled;
+                return Err(Error::Cancelled);
+            }
+            self.hand_over()?;
+            self.report_progress((self.access_units * spa as u64).min(self.frames_in));
+        }
+
+        // Timing. output_timing is the sample number of the unit's first
+        // sample (2018, §4.7.2), so the stream starts at sample 0. Every unit
+        // arrives exactly one access unit before it is played: the placeholder
+        // schedule of docs/ENCODER-PLAN.md step 1, which is also what Dolby's
+        // schedule gives whenever the declared peak rate holds no unit back
+        // (docs/research/step1-bitstream-core.md §3).
+        let sample_number = self.access_units * spa as u64;
+        let output_timing = sample_number as u16;
+        let input_timing = output_timing.wrapping_sub(spa as u16);
+
+        let max_chan = format.channels as u32 - 1;
+        let mut w = BitWriter::with_capacity(samples.len() * 3 + 32);
+        if major {
+            w.put_bit(true); // block_header_exists
+            w.put_bit(true); // restart_header_exists
+            let ch_assign: Vec<u32> = (0..=max_chan).collect();
+            RestartHeader {
+                sync_word: SyncWord::A,
+                output_timing,
+                min_chan: 0,
+                max_chan,
+                max_matrix_chan: max_chan,
+                dither_shift: 0,
+                dither_seed: 0,
+                max_shift: 0,
+                max_lsbs: block::PLAIN_LSBS,
+                max_bits: 24,
+                lossless_check: self.lossless.value(),
+                hires_output_timing: self.hires.next_bit(sample_number),
+                ch_assign: &ch_assign,
+            }
+            .write(&mut w);
+            self.lossless = LosslessCheck::default();
+            block::write_restart_block_header(&mut w, spa, 0, max_chan);
+        } else {
+            w.put_bit(false); // block_header_exists
+        }
+        block::write_plain_block_data(&mut w, samples);
+        w.put_bit(true); // last_block_in_segment
+        let segment = unit::finish_segment(w, end_of_stream);
+
+        for frame in samples.chunks_exact(format.channels) {
+            for (channel, &sample) in frame.iter().enumerate() {
+                self.lossless.add(channel, sample);
+            }
+        }
+
+        // The peak rate is not known yet. The limit stands in until `finish`
+        // writes the real value, so that an unfinished stream stays legal.
+        let major_sync = major.then(|| MajorSync::new(&format, 1, format.peak_limit).to_bytes());
+        let unit = unit::assemble(input_timing, major_sync.as_ref(), std::slice::from_ref(&segment))
+            .ok_or(Error::AccessUnitTooLarge { access_unit: self.access_units })?;
+        // The rate this unit needs: its bits over the time until the next
+        // unit arrives, one frame later. The last unit has no successor and
+        // Dolby's rate limit exempts it (2018, §2.7), but it is counted the
+        // same way here, so that the declared peak covers every unit.
+        // truehdd's verifier expects that of the last unit too.
+        let rate = format.rate_of(unit.len() / 2, spa);
+        if rate > format.peak_limit {
+            return Err(Error::DataRateTooHigh { access_unit: self.access_units });
+        }
+        self.peak = self.peak.max(rate);
+        self.largest_unit = self.largest_unit.max(unit.len());
+        if major {
+            self.major_sync_offsets.push(self.written + self.out.len() as u64 + 4);
+        }
+        self.out.extend_from_slice(&unit);
+        self.access_units += 1;
+        Ok(())
+    }
+
+    fn hand_over(&mut self) -> Result<(), Error> {
+        self.sink.write_all(&self.out)?;
+        self.written += self.out.len() as u64;
+        self.out.clear();
+        Ok(())
+    }
+
+    fn report_progress(&mut self, frames_done: u64) {
+        if let Some(callback) = &mut self.progress {
+            callback(Progress { frames_done, frames_total: self.total_frames });
+        }
+    }
+
+    fn check_state(&self) -> Result<(), Error> {
+        match self.state {
+            State::Running => Ok(()),
+            State::Cancelled => Err(Error::Cancelled),
+            State::Failed => Err(Error::Aborted),
+        }
+    }
+
+    /// After any error the stream in the sink is incomplete, so every later
+    /// call fails too.
+    fn track<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        if result.is_err() && self.state == State::Running {
+            self.state = State::Failed;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    fn encode(config: Config, samples: &[i32]) -> (Vec<u8>, Summary) {
+        let mut out = Cursor::new(Vec::new());
+        let mut enc = Encoder::new(config, &mut out).unwrap();
+        enc.write(samples).unwrap();
+        let summary = enc.finish().unwrap();
+        (out.into_inner(), summary)
+    }
+
+    /// (offset, length, has a major sync) of every access unit.
+    fn units(stream: &[u8]) -> Vec<(usize, usize, bool)> {
+        let mut v = Vec::new();
+        let mut pos = 0;
+        while pos < stream.len() {
+            let len = (usize::from(stream[pos] & 0xF) << 8 | usize::from(stream[pos + 1])) * 2;
+            v.push((pos, len, stream[pos + 4..pos + 8] == [0xF8, 0x72, 0x6F, 0xBA]));
+            pos += len;
+        }
+        assert_eq!(pos, stream.len());
+        v
+    }
+
+    #[test]
+    fn stream_shape_for_stereo() {
+        let frames = 128 * 40 * 2 - 33;
+        let samples: Vec<i32> = (0..frames * 2).map(|i| (i * 7919) % 8_388_608).collect();
+        let (stream, s) = encode(Config::new(Layout::Stereo, 48_000, 24), &samples);
+        let u = units(&stream);
+        assert_eq!(u.len(), 256);
+        assert_eq!((s.frames, s.padding_frames, s.access_units, s.major_syncs), (frames as u64, 33, 256, 2));
+        assert_eq!(s.bytes, stream.len() as u64);
+        // A major sync every 128 access units and nowhere else.
+        for (i, &(_, _, major)) in u.iter().enumerate() {
+            assert_eq!(major, i % 128 == 0, "access unit {i}");
+        }
+        // Minor units: 4 header + 2 directory + 1 flag bit + 40 x 2 x 24 bits
+        // + 1 flag bit, padded, + parity and CRC.
+        assert_eq!(u[1].1, 4 + 2 + 242 + 2);
+        // The last unit adds the 4-byte end-of-stream marker.
+        assert_eq!(u[255].1, u[254].1 + 4);
+        assert_eq!(s.largest_access_unit as usize, u[0].1);
+        // input_timing runs one frame behind the sample number.
+        for (i, &(pos, _, _)) in u.iter().enumerate() {
+            let it = u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]);
+            assert_eq!(it, (i as u16).wrapping_mul(40).wrapping_sub(40));
+        }
+        // Every major sync declares the rate of the largest unit.
+        assert_eq!(s.peak_data_rate, (u[0].1 as u32 / 2 * 256).div_ceil(40));
+        for &(pos, _, _) in u.iter().step_by(128) {
+            let peak = u16::from_be_bytes([stream[pos + 18], stream[pos + 19]]) & 0x7FFF;
+            assert_eq!(u32::from(peak), s.peak_data_rate);
+        }
+        assert_eq!(s.peak_bits_per_second, u64::from(s.peak_data_rate) * 3000);
+    }
+
+    #[test]
+    fn writes_are_independent_of_how_the_input_is_cut() {
+        let samples: Vec<i32> = (0..5127i64 * 2).map(|i| ((i * 2_654_435_761) % 65_536 - 32_768) as i32).collect();
+        let config = Config::new(Layout::Stereo, 44_100, 16);
+        let (whole, _) = encode(config.clone(), &samples);
+        for chunk in [2, 78, 80, 82, 1026] {
+            let mut out = Cursor::new(Vec::new());
+            let mut enc = Encoder::new(config.clone(), &mut out).unwrap();
+            for part in samples.chunks(chunk) {
+                enc.write(part).unwrap();
+            }
+            enc.write(&[]).unwrap();
+            enc.finish().unwrap();
+            assert_eq!(out.into_inner(), whole, "chunks of {chunk}");
+        }
+    }
+
+    #[test]
+    fn a_whole_last_frame_ends_with_the_plain_marker() {
+        let (stream, s) = encode(Config::new(Layout::Mono, 48_000, 24), &[0; 80]);
+        assert_eq!((s.access_units, s.padding_frames), (2, 0));
+        // terminatorA and terminatorB, then parity and CRC.
+        assert_eq!(stream[stream.len() - 6..stream.len() - 2], [0xD2, 0x34, 0xD2, 0x34]);
+        let (stream, s) = encode(Config::new(Layout::Mono, 48_000, 24), &[0; 1]);
+        assert_eq!((s.access_units, s.padding_frames), (1, 39));
+        assert_eq!(stream[stream.len() - 6..stream.len() - 2], [0xD2, 0x34, 0xE0, 0x27]);
+    }
+
+    #[test]
+    fn the_stream_starts_at_the_sinks_position() {
+        let mut out = Cursor::new(b"header".to_vec());
+        out.seek(SeekFrom::End(0)).unwrap();
+        let mut enc = Encoder::new(Config::new(Layout::Mono, 48_000, 24), &mut out).unwrap();
+        enc.write(&[1; 6000]).unwrap();
+        enc.finish().unwrap();
+        let end = out.stream_position().unwrap();
+        let all = out.into_inner();
+        assert_eq!(end as usize, all.len());
+        assert_eq!(&all[..6], b"header");
+        let (plain, _) = encode(Config::new(Layout::Mono, 48_000, 24), &[1; 6000]);
+        assert_eq!(all[6..], plain[..]);
+    }
+
+    #[test]
+    fn bad_input_is_refused_without_ending_the_stream() {
+        let mut out = Cursor::new(Vec::new());
+        let mut enc = Encoder::new(Config::new(Layout::Stereo, 48_000, 16), &mut out).unwrap();
+        assert!(matches!(enc.write(&[0; 3]), Err(Error::PartialFrame { samples: 3, channels: 2 })));
+        assert!(matches!(enc.write(&[0, 32_768]), Err(Error::SampleOutOfRange { value: 32_768, bit_depth: 16 })));
+        assert!(matches!(enc.write(&[-32_769, 0]), Err(Error::SampleOutOfRange { .. })));
+        enc.write(&[-32_768, 32_767]).unwrap();
+        assert_eq!(enc.finish().unwrap().frames, 1);
+    }
+
+    #[test]
+    fn an_empty_stream_is_an_error() {
+        let mut out = Cursor::new(Vec::new());
+        let enc = Encoder::new(Config::new(Layout::Stereo, 48_000, 24), &mut out).unwrap();
+        assert!(matches!(enc.finish(), Err(Error::NoAudio)));
+        assert!(matches!(
+            Encoder::new(Config::new(Layout::Stereo, 22_050, 24), Cursor::new(Vec::new())),
+            Err(Error::UnsupportedSampleRate(22_050))
+        ));
+    }
+
+    #[test]
+    fn progress_is_reported_per_restart_interval() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut out = Cursor::new(Vec::new());
+        let mut config = Config::new(Layout::Mono, 96_000, 24);
+        config.total_frames = Some(25_000);
+        let mut enc = Encoder::new(config, &mut out).unwrap();
+        let log = seen.clone();
+        enc.on_progress(move |p| log.lock().unwrap().push(p));
+        enc.write(&vec![0; 25_000]).unwrap();
+        enc.finish().unwrap();
+        let seen = seen.lock().unwrap();
+        // 128 access units of 80 samples per interval; 25,000 samples span three.
+        let done: Vec<u64> = seen.iter().map(|p| p.frames_done).collect();
+        assert_eq!(done, [0, 10_240, 20_480, 25_000]);
+        assert!(seen.iter().all(|p| p.frames_total == Some(25_000)));
+    }
+
+    #[test]
+    fn cancel_stops_at_the_next_restart_interval() {
+        let mut out = Cursor::new(Vec::new());
+        let mut enc = Encoder::new(Config::new(Layout::Mono, 48_000, 24), &mut out).unwrap();
+        let cancel = enc.cancel_handle();
+        enc.write(&vec![0; 6000]).unwrap();
+        cancel.cancel();
+        assert!(cancel.is_cancelled());
+        // Still inside the second restart interval: nothing notices yet.
+        enc.write(&vec![0; 2000]).unwrap();
+        // This crosses into the third.
+        assert!(matches!(enc.write(&vec![0; 6000]), Err(Error::Cancelled)));
+        assert!(matches!(enc.write(&[0]), Err(Error::Cancelled)));
+        assert!(matches!(enc.finish(), Err(Error::Cancelled)));
+    }
+
+    #[test]
+    fn a_failing_sink_ends_the_encoder() {
+        struct Full(Cursor<Vec<u8>>);
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk full"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for Full {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+        let mut enc = Encoder::new(Config::new(Layout::Mono, 48_000, 24), Full(Cursor::new(Vec::new()))).unwrap();
+        assert!(matches!(enc.write(&vec![0; 12_000]), Err(Error::Io(_))));
+        assert!(matches!(enc.write(&[0]), Err(Error::Aborted)));
+        assert!(matches!(enc.finish(), Err(Error::Aborted)));
+    }
+}
