@@ -4,12 +4,15 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added with the new reference clips).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets).
 
 ## Targets
 
 - **FLAC**: lossless, any layout up to 7.1, 16 or 24-bit. Plex decodes it to multichannel PCM, which the Arc Ultra accepts up to 7.1.
-- **TrueHD**: Dolby's lossless codec, bitstreamed by Plex to the Arc Ultra. The stock FFmpeg encoder is experimental and limited to 5.1. 7.1 is what Part 1 of the plan is building.
+- **TrueHD**: Dolby's lossless codec, bitstreamed by Plex to the Arc Ultra. The stock FFmpeg encoder is experimental and limited to 5.1; 7.1 is what Part 1 of the plan is building.
+- **TrueHD Atmos** (future): TrueHD with an Atmos object presentation (4th substream).
+- **DD+ Atmos** (future): E-AC-3 with Joint Object Coding.
+- **AC-3** (future): Dolby Digital, up to 5.1. FFmpeg has a native AC-3 encoder, but the app does not offer it yet.
 
 ## Legend
 
@@ -17,25 +20,28 @@ Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC
 |---|---|
 | ✅ | Works today and verified: the new track decodes to exactly the samples the source decodes to |
 | ⚠️ | Works, with a caveat (see notes) |
-| 🔧 | Planned: needs the patched 7.1 TrueHD encoder (not built yet) |
-| ❌ | Not possible, or no point |
-| ➖ | Not needed: the Arc Ultra already plays the source as-is |
+| 🔧 | In progress: needs the 7.1 TrueHD encoder (Part 1) |
+| ⏳ | Not supported yet: wanted for the future, no work started |
+| ➖ | Same format as the source: keep the original track |
+| ❌ | Not worth it: only loses quality or objects compared to the original |
 
 ## Table
 
-| Source track | What FFmpeg decodes | → FLAC | → TrueHD | Notes |
-|---|---|---|---|---|
-| DTS-HD Master Audio 7.1 | 7.1, 24-bit, lossless | ✅ 7.1 / 24-bit | 🔧 7.1 | The main use case. Stock FFmpeg would silently downmix TrueHD to 5.1 (harness-verified), which is why the patch is needed |
-| DTS-HD MA 5.1 | 5.1, lossless | ✅ 5.1 | ⚠️ 5.1 | No 5.1 MA clip yet (same decoder path as MA 7.1). Stock FFmpeg TrueHD 5.1 decodes bit-exactly in FFmpeg, but its stereo layer is the raw L/R channels (not a downmix), and the independent truehdd decoder disagrees on some signals (see `docs/research/phase1-findings.md`) |
-| DTS-HD MA + DTS:X | the 7.1 bed only, lossless | ✅ 7.1 bed | 🔧 7.1 bed | Height/object data (the ".4") cannot be decoded by any open decoder, so it is lost. Label the new track "7.1", not "7.1.4" |
-| DTS-HD High Resolution 7.1 | 7.1, lossy | ✅ 7.1 / 24-bit | 🔧 7.1 | Decode with `-flags bitexact` (fixed-point DTS decoder, 24-bit integer output); FLAC then stores exactly the decoded audio. Without it the decoder outputs float, and converting to 24-bit adds a rounding step |
-| DTS 5.1 (core) | 5.1, lossy | ✅ 5.1 / 24-bit | ⚠️ 5.1 | As above: decode with `-flags bitexact`. TrueHD caveat as for DTS-HD MA 5.1 |
-| Dolby TrueHD 7.1 | 7.1, 24-bit | ✅ 7.1 / 24-bit | ➖ | The Arc plays it natively; FLAC only if wanted for another player |
-| Dolby TrueHD + Atmos | the 7.1 fallback layer only | ⚠️ 7.1 | ➖ | Keep the original: re-encoding loses the Atmos objects. FLAC is a bit-exact copy of the 7.1 fallback |
-| Dolby Digital Plus + Atmos (E-AC-3 JOC) | the bed only (5.1 or 7.1), lossy | ❌ | ➖ | The Arc plays DD+ Atmos natively; converting would only lose the Atmos objects. Clips with both 5.1 beds (streaming style) and 7.1 beds (Blu-ray style, AC-3 core + dependent substream) decode cleanly |
-| Dolby Digital Plus (E-AC-3) 5.1 / 7.1 | 5.1 or 7.1, lossy | ❌ | ➖ | The Arc plays DD+ natively (Sonos users report the app showing "Dolby Digital Plus 7.1"); no point converting |
-| Dolby Digital (AC-3) 5.1 | 5.1, lossy | ❌ | ➖ | The Arc plays it natively |
-| Dolby Digital Surround EX (AC-3) | 5.1; the back centre is matrixed into the surrounds | ❌ | ➖ | A 6.1 track can only be derived by matrix-decoding, which is not lossless; play the original. Flagged and unflagged clips both decode as 5.1 |
+| Source track | What FFmpeg decodes | → FLAC | → TrueHD | → TrueHD Atmos | → DD+ Atmos | → AC-3 | Notes |
+|---|---|---|---|---|---|---|---|
+| DTS-HD Master Audio 7.1 | 7.1, 24-bit, lossless | ✅ 7.1 / 24-bit | 🔧 7.1 | ⏳ | ⏳ | ⏳ 5.1 | The main use case. Stock FFmpeg would silently downmix TrueHD to 5.1 (harness-verified), which is why the patch is needed. AC-3 is 5.1 at most, so 7.1 sources need a downmix |
+| DTS-HD MA 5.1 | 5.1, lossless | ✅ 5.1 | ⚠️ 5.1 | ⏳ | ⏳ | ⏳ | No 5.1 MA clip yet (same decoder path as MA 7.1). Stock FFmpeg TrueHD 5.1 decodes bit-exactly in FFmpeg, but its stereo layer is the raw L/R channels (not a downmix), and the independent truehdd decoder disagrees on some signals (see `docs/research/phase1-findings.md`) |
+| DTS-HD MA + DTS:X | the 7.1 bed only, lossless | ✅ 7.1 bed | 🔧 7.1 bed | ⏳ | ⏳ | ⏳ 5.1 | Height/object data cannot be decoded by any open decoder, so it is lost. Label the new track "7.1", not "7.1.4"; an Atmos target could only carry the 7.1 bed |
+| DTS-HD High Resolution 7.1 | 7.1, lossy | ✅ 7.1 / 24-bit | 🔧 7.1 | ⏳ | ⏳ | ⏳ 5.1 | Decode with `-flags bitexact` (fixed-point DTS decoder, 24-bit integer output); FLAC then stores exactly the decoded audio. Without it the decoder outputs float, and converting to 24-bit adds a rounding step |
+| DTS 5.1 (core) | 5.1, lossy | ✅ 5.1 / 24-bit | ⚠️ 5.1 | ⏳ | ⏳ | ⏳ | As above: decode with `-flags bitexact`. TrueHD caveat as for DTS-HD MA 5.1 |
+| Dolby TrueHD 7.1 | 7.1, 24-bit | ✅ 7.1 / 24-bit | ➖ | ⏳ | ⏳ | ⏳ 5.1 | The Arc plays it natively |
+| Dolby TrueHD + Atmos | the 7.1 fallback layer only | ⚠️ 7.1 | ❌ | ➖ | ⏳ | ⏳ 5.1 | FLAC is a bit-exact copy of the 7.1 fallback, without the Atmos objects. TrueHD Atmos → DD+ Atmos would need the Atmos objects decoded, which FFmpeg cannot do |
+| Dolby Digital Plus + Atmos (E-AC-3 JOC) | the bed only (5.1 or 7.1), lossy | ❌ | ❌ | ⏳ | ➖ | ⏳ 5.1 | The Arc plays DD+ Atmos natively. Clips with 5.1 beds (streaming style) and 7.1 beds (Blu-ray style, AC-3 core + dependent substream) decode cleanly |
+| Dolby Digital Plus (E-AC-3) 5.1 / 7.1 | 5.1 or 7.1, lossy | ❌ | ❌ | ⏳ | ⏳ | ⏳ 5.1 | The Arc plays DD+ natively (Sonos users report the app showing "Dolby Digital Plus 7.1") |
+| Dolby Digital (AC-3) 5.1 | 5.1, lossy | ❌ | ❌ | ⏳ | ⏳ | ➖ | The Arc plays it natively |
+| Dolby Digital Surround EX (AC-3) | 5.1; the back centre is matrixed into the surrounds | ❌ | ❌ | ⏳ | ⏳ | ➖ | A 6.1 track can only be derived by matrix-decoding, which is not lossless. Flagged and unflagged clips both decode as 5.1 |
+
+Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, AC-3) stacks two lossy generations. The table lists those cells as ⏳ because they are wanted, not because they are recommended.
 
 ## How each mark was checked
 
