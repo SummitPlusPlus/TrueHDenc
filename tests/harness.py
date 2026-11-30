@@ -382,10 +382,10 @@ def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
     """Every presentation thdcheck decodes, decoded by every decoder, compared in TrueHD channel order."""
     pres = tc.get("presentations") or []
     if not pres:
-        return {"agree": False, "why": "thdcheck decoded no presentation"}
+        return {"agree": False, "complete": False, "why": "thdcheck decoded no presentation"}
     widest = max(len(p["labels"]) for p in pres)
     tdd, tdd_log = truehdd_presentations(thd, tmp, len(pres) - 1)
-    out, agree_all = [], True
+    out, agree_all, complete_all = [], True, True
     for p in pres:
         n = len(p["labels"])
         row: dict = {"channels": " ".join(p["labels"]), "substreams": p["substreams"],
@@ -426,10 +426,15 @@ def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
         row["differ"] = {k: ("same audio, other channel order" if sorted(v) == sorted(ref) else "different audio")
                          for k, v in md5.items() if v != ref}
         need = {"thdcheck", "ffmpeg"} | ({"truehdd"} if TRUEHDD else set())
-        row["agree"] = not row["differ"] and need <= set(md5)
+        row["missing"] = sorted(need - set(md5))
+        # agree: no two decoders that returned this presentation differ.
+        # complete: every decoder returned it (FFmpeg, for one, cannot be
+        # asked for the 2ch presentation of every stream).
+        row["agree"] = not row["differ"]
         agree_all = agree_all and row["agree"]
+        complete_all = complete_all and not row["missing"]
         out.append(row)
-    return {"agree": agree_all, "presentations": out}
+    return {"agree": agree_all, "complete": complete_all, "presentations": out}
 
 
 def truehdd_verify(thd: str) -> dict:
@@ -565,6 +570,8 @@ def strict_verdict(r: dict) -> str:
     v = {"PASS WITH WARNINGS": "PASS-W"}.get(v, v)
     if not st["presentations"].get("agree"):
         v += ", decoders differ"
+    elif not st["presentations"].get("complete"):
+        v += ", not every decoder"
     if st["truehdd_verify"].get("verdict") not in ("conformant", "not installed"):
         v += f", truehdd {st['truehdd_verify'].get('verdict')}"
     if not st["spdif"].get("ok"):
@@ -620,12 +627,14 @@ def write_report(results: list[dict], out_dir: str, flac: dict, baseline: tuple[
                      f"{sum(x.startswith('DOWNMIXED') for x in v)} | {v.count('ENCODE FAIL')} |")
     lines += ["", "Step 0 checks, on every stream that was written:", "",
               "| encoder | streams | thdcheck PASS | PASS WITH WARNINGS | FAIL | all presentations agree "
-              "| truehdd verify conformant | MAT packs clean |", "|---|---|---|---|---|---|---|---|"]
+              "| every decoder returned every presentation | truehdd verify conformant | MAT packs clean |",
+              "|---|---|---|---|---|---|---|---|---|"]
     for e in encs:
         rs = [r for r in results if r["encoder"] == e and r.get("strict")]
         tv = [r["strict"]["thdcheck"].get("verdict") for r in rs]
         lines.append(f"| {e} | {len(rs)} | {tv.count('PASS')} | {tv.count('PASS WITH WARNINGS')} | {tv.count('FAIL')} | "
                      f"{sum(bool(r['strict']['presentations'].get('agree')) for r in rs)} | "
+                     f"{sum(bool(r['strict']['presentations'].get('complete')) for r in rs)} | "
                      f"{sum(r['strict']['truehdd_verify'].get('verdict') == 'conformant' for r in rs)} | "
                      f"{sum(bool(r['strict']['spdif'].get('ok')) for r in rs)} |")
     lines += ["", "thdcheck rules hit (streams per rule):", "", "| encoder | severity | rule | streams |",
@@ -678,7 +687,7 @@ def check_stream(thd: str, out_dir: str) -> int:
     shutil.rmtree(tmp, ignore_errors=True)
     print(json.dumps(r, indent=1))
     p = r["presentations"]
-    ok = (r["thdcheck"].get("verdict") == "PASS" and p.get("agree")
+    ok = (r["thdcheck"].get("verdict") == "PASS" and p.get("agree") and p.get("complete")
           and r["truehdd_verify"].get("verdict") in ("conformant", "not installed") and r["spdif"]["ok"])
     print(f"{os.path.basename(thd)}: thdcheck {r['thdcheck'].get('verdict')}, "
           f"{len(p.get('presentations', []))} presentations "
