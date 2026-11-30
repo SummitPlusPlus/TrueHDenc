@@ -1,0 +1,27 @@
+# Workspace for our own TrueHD encoder (docs/ENCODER-PLAN.md).
+# tools/thdcheck stays outside it on purpose: the checker is the encoder's
+# independent judge, keeps its own lock file and shares no code with it.
+[workspace]
+resolver = "2"
+members = ["encoder/thdenc", "encoder/thdenc-cli"]
+exclude = ["tools/thdcheck", "build"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/SummitPlusPlus/DTS-To-TrueHD"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 3
+debug = false
+# One codegen unit and no incremental state, so a given compiler writes the
+# same machine code every time (the plan asks for byte-identical streams
+# across builds; this removes one source of drift, it does not prove it).
+codegen-units = 1
+incremental = false

@@ -1,0 +1,170 @@
+# Encoder test bench (docs/ENCODER-PLAN.md, step 0).
+#
+# Every pull request (and pushes to main): Rust tests on Linux, a Windows build check, and
+# the harness on the quick sets (stress, real audio, awkward lengths) with every
+# encoder, plus both Dolby references through all strict checks.
+# "Run workflow" with full=true runs the whole corpus (phase 1's 320 cases and
+# the new ones) and compares the verdicts with the phase 1 baseline.
+name: CI
+
+# Not on every push to a work branch: the repository is private, so runs use
+# Actions minutes (Chris, 2026-11-30). Open a pull request or use "Run workflow".
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Run the whole harness corpus (about 1,400 encodes)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-linux:
+    name: Rust (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            tools/thdcheck -> target
+      - name: Format
+        run: |
+          cargo fmt --all --check
+          cargo fmt --all --check --manifest-path tools/thdcheck/Cargo.toml
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Encoder tests
+        run: cargo test --workspace --release
+      - name: Checker tests (needs ffmpeg for the references)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          cargo test --release --manifest-path tools/thdcheck/Cargo.toml
+
+  windows-build:
+    name: Windows build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            tools/thdcheck -> target
+      - name: Build encoder and checker
+        run: |
+          cargo build --workspace --release
+          cargo build --release --manifest-path tools/thdcheck/Cargo.toml
+      - name: Unit tests (no ffmpeg needed)
+        run: |
+          cargo test --workspace --release
+          cargo test --release --manifest-path tools/thdcheck/Cargo.toml --lib --bins
+      - name: The program starts
+        run: target/release/thdenc.exe --version
+
+  ffmpeg:
+    name: FFmpeg n9.1 (pinned)
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=ffmpeg-${{ runner.os }}-$(git ls-tree HEAD ffmpeg | cut -c13-52)-${{ hashFiles('scripts/build-ffmpeg-linux.sh', 'patches/**') }}" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: build/ffmpeg-linux/install
+          key: ${{ steps.key.outputs.key }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nasm > /dev/null
+          git submodule update --init --depth 1 ffmpeg
+          EXTRA_CONFIGURE="--enable-muxer=spdif" scripts/build-ffmpeg-linux.sh
+
+  candidates:
+    name: Comparison encoders and decoders
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: build/candidates/tools/bin
+          key: candidates-${{ runner.os }}-${{ hashFiles('scripts/build-candidates.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build-candidates.sh
+
+  harness:
+    name: Harness
+    needs: [ffmpeg, candidates]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            tools/thdcheck -> target
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -q numpy
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/ffmpeg-linux/install
+          key: ${{ needs.ffmpeg.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/candidates/tools/bin
+          key: candidates-${{ runner.os }}-${{ hashFiles('scripts/build-candidates.sh') }}
+          fail-on-cache-miss: true
+      - name: Build thdenc and thdcheck
+        run: |
+          cargo build --release -p thdenc-cli
+          cargo build --release --manifest-path tools/thdcheck/Cargo.toml
+      - name: Dolby references pass every check
+        run: |
+          eval "$(scripts/build-candidates.sh --env)"
+          FF=build/ffmpeg-linux/install/bin/ffmpeg
+          mkdir -p out/refs
+          for ref in sample_7.1_TrueHD sample_7.1_MLP_FBA_TrueHD_Atmos; do
+            $FF -v error -y -i tests/reference/$ref.mka -map 0:a:0 -c copy -f truehd out/refs/$ref.thd
+            python3 tests/harness.py --check-stream out/refs/$ref.thd out/refs > out/refs/$ref.json
+          done
+      - name: Corpus
+        run: |
+          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress real lengths"; fi
+          for s in $sets; do python3 tests/gen_samples.py out/samples --set $s 2> /dev/null; done
+      - name: Harness, every encoder
+        run: |
+          eval "$(scripts/build-candidates.sh --env)"
+          python3 tests/harness.py out/samples out/harness --encoder thdenc,ffmpeg,harlettizer,subwoofa \
+            --baseline docs/research/baseline-2026-11-30/results.json.gz
+          sed -n '1,/^## Cases/p' out/harness/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harness-report
+          path: |
+            out/harness/report.md
+            out/harness/results.json
+            out/refs/*.json

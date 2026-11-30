@@ -23,8 +23,9 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [x] Strict TrueHD checker `tools/thdcheck/` (2026-11-30): Dolby's references pass clean, the
       silent and dropout clips of Arc tests 1 and 2 fail for the reasons the tests found.
       Findings: `docs/research/strict-checker.md`. An encoder is done when it returns PASS.
-- [ ] Run `thdcheck` on every stream in `tests/harness.py`, next to `truehdd verify`
-      (it decodes the 2ch and 6ch presentations too, which the harness does not check today).
+- [x] Run `thdcheck` on every stream in `tests/harness.py`, next to `truehdd verify`, and
+      compare every presentation across FFmpeg, truehdd and `thdcheck` (encoder step 0,
+      2026-11-30; `docs/research/step0-test-bench.md`).
 - [ ] Get a complete Dolby TrueHD stream (first and last second of a title): our references
       are cut from one minute in, so they show neither how Dolby starts nor ends a stream.
 - [x] Choose the encoder base (Chris, 2026-11-30): our own Rust encoder, written clean-room.
@@ -32,12 +33,15 @@ The project's open work. Tick an item off in the same PR that finishes it.
       fallback if a checker-clean stream still fails on the Arc).
 - [ ] Build the encoder `thdenc` as laid out in `docs/ENCODER-PLAN.md` (steps 0 to 9, each
       with its gate, grouped into phases A to D). Chris releases one phase at a time:
-      phase A (steps 0 to 2) released 2026-11-30, phases B to D not yet. Each step's thread
-      fills in the step log at the end of that file.
+      phase A (steps 0 to 2) released 2026-11-30, phases B to D not yet. Step 0 (test
+      bench, skeleton, CI) done. Each step's thread fills in the step log at the end of
+      that file.
 - [x] Arc test runner `tools/arc-monitor/` (bundled mpv, logs Sonos `HTAudioIn`): worked on
       the HTPC 2026-11-30. Next kits need a video that matches the audio.
 
 ## Build and release
 
-- [ ] Decide CI: build ffmpeg and the app in a cloud session or with GitHub Actions,
-      and publish releases as a zip.
+- [x] Decide where long runs go: GitHub Actions from a pushed branch (Chris, 2026-11-30).
+      `.github/workflows/ci.yml` runs Rust tests on Linux, a Windows build check and the
+      harness; "Run workflow" with full=true runs the whole corpus.
+- [ ] Build the app and `thdenc.exe` in CI and publish releases as a zip (encoder step 8).

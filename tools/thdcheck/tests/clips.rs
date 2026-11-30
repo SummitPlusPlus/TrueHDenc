@@ -178,6 +178,17 @@ fn ffmpeg_5_1_passes_with_warnings() {
 /// Clip D1 (test 2, silent): Dolby's stream with nothing changed but
 /// substream_info 0x7C -> 0x3C.
 #[test]
+fn end_of_stream_padding_is_not_output() {
+    // 5,127 samples of stereo noise: the last access unit carries 33 samples
+    // of padding that its end-of-stream marker (zero_samples) tells decoders
+    // to drop. The digest is FFmpeg n9.1's s24le output of the same stream.
+    let rep = run(&fixture("harlettizer_stereo_5127_samples.thd"));
+    let text = rep.to_text("fixture");
+    assert!(text.contains("5127"), "{text}");
+    assert!(text.contains("244ae8aafdb21573a630699cab672ee5"), "{text}");
+}
+
+#[test]
 fn dolby_stream_announced_as_0x3c_fails_on_its_layout() {
     let mut d = dolby71_head(1024);
     for (off, len) in units(&d) {

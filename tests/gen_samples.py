@@ -7,7 +7,7 @@ records every parameter and the MD5 of each channel's samples. Same arguments,
 same bytes: every random signal is seeded from the case name.
 
 Usage:
-  gen_samples.py OUTDIR [--set core|rates|lengths|long|all] [--list]
+  gen_samples.py OUTDIR [--set core|rates|lengths|long|stress|real|all] [--list]
 
 Sets:
   core     every layout x 16/24-bit x 48 kHz x every signal (3 s)
@@ -15,6 +15,13 @@ Sets:
   lengths  7.1 and 5.1 x awkward lengths (shorter than an access unit,
            exact multiples, odd tails, several restart intervals)
   long     7.1 channel-identification and noise, 24-bit 48 kHz, 5 minutes
+  stress   mono, stereo, 5.1, 7.1: every channel at full scale and in phase
+           (square, sine, noise), digital silence, silence then a full-scale
+           burst, 16-bit audio in a 24-bit track; mono and stereo at lengths
+           that are not a whole number of access units
+  real     the PCM of real discs, decoded by FFmpeg from tests/reference/:
+           Dolby's TrueHD 7.1, DTS-HD MA 7.1 and the DTS:X clip's 7.1 bed
+           (needs $FFMPEG, default build/ffmpeg-linux/install/bin/ffmpeg)
 """
 from __future__ import annotations
 
@@ -23,6 +30,7 @@ import hashlib
 import json
 import os
 import struct
+import subprocess
 import sys
 
 import numpy as np
@@ -48,6 +56,14 @@ IDENT_FREQ = {"FL": 440.0, "FR": 554.37, "FC": 659.25, "LFE": 50.0, "BL": 783.99
               "SL": 987.77, "SR": 1174.66, "BC": 1318.51}
 
 SIGNALS = ["silence", "lsb", "white", "pink", "square", "dc", "impulse", "sweep", "correlated", "tones", "ident"]
+STRESS_SIGNALS = ["inphase_square", "inphase_sine", "inphase_noise", "silence", "silence_burst", "16in24"]
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Real audio: (case label, reference clip, layout). FFmpeg decodes the clip;
+# the WAV holds exactly the samples it returns.
+REAL = [("dolby-truehd", "sample_7.1_TrueHD.mka", "7.1"),
+        ("dts-hd-ma", "sample_7.1_DTS-HD-MA.mka", "7.1"),
+        ("dtsx-bed", "sample_7.1_DTS-HD-MA_DTS-X.mka", "7.1")]
 RATES = [44100, 48000, 88200, 96000, 176400, 192000]
 
 
@@ -71,6 +87,29 @@ def signal(kind: str, labels: list[str], n: int, rate: int, bits: int, rng: np.r
         return rng.integers(-1, 2, size=(n, ch), dtype=np.int64)
     if kind == "white":
         return rng.integers(lo, hi + 1, size=(n, ch), dtype=np.int64)
+    if kind == "inphase_square":
+        # Every channel the same full-scale 100 Hz square: the worst case for
+        # folds, which add channels up.
+        sq = np.where(np.sin(2 * np.pi * 100.0 * t) >= 0, hi, lo).astype(np.int64)
+        return np.repeat(sq[:, None], ch, axis=1)
+    if kind == "inphase_sine":
+        sn = np.clip(np.round(np.sin(2 * np.pi * 997.0 * t) * hi), lo, hi).astype(np.int64)
+        return np.repeat(sn[:, None], ch, axis=1)
+    if kind == "inphase_noise":
+        mono = rng.integers(lo, hi + 1, size=n, dtype=np.int64)
+        return np.repeat(mono[:, None], ch, axis=1)
+    if kind == "silence_burst":
+        # Digital silence for two thirds, then full-scale noise: restart
+        # headers written in silence must still allow the burst.
+        x = np.zeros((n, ch), dtype=np.int64)
+        k = n * 2 // 3
+        x[k:] = rng.integers(lo, hi + 1, size=(n - k, ch), dtype=np.int64)
+        return x
+    if kind == "16in24":
+        # 16-bit audio in a 24-bit track: the low 8 bits are always zero.
+        if bits != 24:
+            raise ValueError("16in24 needs a 24-bit track")
+        return signal("pink", labels, n, rate, 16, rng) << 8
     if kind == "correlated":
         mono = rng.integers(lo // 2, hi // 2 + 1, size=n, dtype=np.int64)
         return np.repeat(mono[:, None], ch, axis=1)
@@ -182,12 +221,38 @@ def cases(which: str):
             au = au_samples(48000)
             for frames in (1, 17, au - 1, au, au + 1, au * 16, au * 16 + 13, 48000 * 2 + 13, au * 16 * 5):
                 yield dict(layout=lay, bits=24, rate=48000, signal="white", frames=frames, set="lengths")
+    if which in ("stress", "all"):
+        for lay in ("mono", "stereo", "5.1", "7.1"):
+            for sig in STRESS_SIGNALS:
+                yield dict(layout=lay, bits=24, rate=48000, signal=sig, seconds=3.0, set="stress")
+        au = au_samples(48000)
+        for lay in ("mono", "stereo"):
+            for frames in (1, au - 1, au + 1, au * 128 + 7):
+                yield dict(layout=lay, bits=24, rate=48000, signal="white", frames=frames, set="stress")
+    if which in ("real", "all"):
+        for label, clip, lay in REAL:
+            yield dict(layout=lay, bits=24, rate=48000, signal=label, clip=clip, set="real")
     if which in ("long", "all"):
         for sig in ("ident", "pink"):
             yield dict(layout="7.1", bits=24, rate=48000, signal=sig, seconds=300.0, set="long")
 
 
+def decode_clip(clip: str, channels: int) -> tuple[np.ndarray, int]:
+    """Decode a reference clip with FFmpeg to int64 (n, ch) 24-bit samples."""
+    ff = os.environ.get("FFMPEG", os.path.join(ROOT, "build/ffmpeg-linux/install/bin/ffmpeg"))
+    path = os.path.join(ROOT, "tests", "reference", clip)
+    out = subprocess.run([ff, "-v", "error", "-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-"],
+                         stdout=subprocess.PIPE, check=True).stdout
+    x = np.frombuffer(out, "<i4").astype(np.int64)
+    x = x[: len(x) // channels * channels].reshape(-1, channels)
+    if np.any(x & 0xFF):
+        raise ValueError(f"{clip}: decoded samples are wider than 24 bits")
+    return x >> 8, 48000
+
+
 def case_name(c: dict) -> str:
+    if c["set"] == "real":
+        return f"real_{c['layout']}_{c['bits']}b_{c['rate']}_{c['signal']}"
     length = f"{c['frames']}f" if "frames" in c else f"{c['seconds']:g}s"
     return f"{c['set']}_{c['layout']}_{c['bits']}b_{c['rate']}_{c['signal']}_{length}"
 
@@ -195,7 +260,7 @@ def case_name(c: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("outdir")
-    ap.add_argument("--set", default="core", choices=["core", "rates", "lengths", "long", "all"])
+    ap.add_argument("--set", default="core", choices=["core", "rates", "lengths", "long", "stress", "real", "all"])
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
@@ -210,9 +275,13 @@ def main() -> int:
             print(name)
             continue
         ff_layout, mask, labels = LAYOUTS[c["layout"]]
-        n = c.get("frames") or int(round(c["seconds"] * c["rate"]))
-        rng = np.random.default_rng(seed_for(name))
-        x = signal(c["signal"], labels, n, c["rate"], c["bits"], rng)
+        if c["set"] == "real":
+            x, _ = decode_clip(c["clip"], len(labels))
+            n = x.shape[0]
+        else:
+            n = c.get("frames") or int(round(c["seconds"] * c["rate"]))
+            rng = np.random.default_rng(seed_for(name))
+            x = signal(c["signal"], labels, n, c["rate"], c["bits"], rng)
         path = os.path.join(a.outdir, name + ".wav")
         write_wav(path, x, c["rate"], c["bits"], mask)
         manifest[name] = {**c, "file": name + ".wav", "frames": n, "channels": len(labels),
