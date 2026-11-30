@@ -8,9 +8,10 @@
 mod wav;
 
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, BufWriter, Read};
 use std::process::ExitCode;
 
+use thdenc::{Config, Encoder, Layout};
 use wav::PcmFormat;
 
 const USAGE: &str = "\
@@ -18,6 +19,7 @@ Usage: thdenc [OPTIONS] INPUT -o OUTPUT
 
 Encodes PCM to a raw Dolby TrueHD stream. INPUT is a WAV file (PCM or
 WAVE_FORMAT_EXTENSIBLE, RIFF or RF64), or raw PCM with --raw. Use - for stdin.
+Mono and stereo, 16 to 24 bits, 44.1 to 192 kHz; more layouts are on the way.
 
 Options:
   -o, --output PATH   Where to write the .thd stream
@@ -83,29 +85,63 @@ fn num(s: &str, name: &str) -> Result<u32, String> {
     s.parse().map_err(|_| format!("{name}: not a number: {s}"))
 }
 
+/// The layout of a WAV file with `channels` channels and the given channel
+/// mask (0 = not stated), if the encoder can write it yet.
+fn layout_of(channels: u16, mask: u32) -> Result<Layout, String> {
+    const FL_FR: u32 = 0x3;
+    const FC: u32 = 0x4;
+    match (channels, mask) {
+        (1, 0 | FC) => Ok(Layout::Mono),
+        (2, 0 | FL_FR) => Ok(Layout::Stereo),
+        (1 | 2, _) => Err(format!("{channels} channels with channel mask {mask:#x} are not supported yet")),
+        _ => Err(format!("{channels} channels are not supported yet (mono and stereo only)")),
+    }
+}
+
 fn run(a: &Args) -> Result<(), (u8, String)> {
+    let input_error = |e: &dyn std::fmt::Display| (1, format!("{}: {e}", a.input));
     let reader: Box<dyn Read> = if a.input == "-" {
         Box::new(io::stdin().lock())
     } else {
-        Box::new(File::open(&a.input).map_err(|e| (1, format!("{}: {e}", a.input)))?)
+        Box::new(File::open(&a.input).map_err(|e| input_error(&e))?)
     };
     let mut r = BufReader::with_capacity(1 << 20, reader);
-    let fmt = match &a.raw {
-        Some(f) => f.clone(),
-        None => wav::read_header(&mut r).map_err(|e| (1, format!("{}: {e}", a.input)))?.0,
+    let (fmt, data_bytes) = match &a.raw {
+        Some(f) => (f.clone(), None),
+        None => wav::read_header(&mut r).map_err(|e| input_error(&e))?,
     };
-    // Read the whole input so a broken file is reported as an input error.
-    let mut frames = 0u64;
-    let mut buf = Vec::new();
-    loop {
-        let n = wav::read_frames(&mut r, &fmt, 4096, &mut buf).map_err(|e| (1, format!("{}: {e}", a.input)))?;
-        if n == 0 {
-            break;
+    // Sample data ends where the header says, not at the end of the file: a
+    // pad byte or further chunks may follow.
+    let mut r: Box<dyn Read> = match data_bytes {
+        Some(n) => Box::new(r.take(n)),
+        None => Box::new(r),
+    };
+    let layout = layout_of(fmt.channels, fmt.channel_mask).map_err(|e| (2, e))?;
+    let bits = u8::try_from(fmt.bits).unwrap_or(u8::MAX);
+    let mut config = Config::new(layout, fmt.sample_rate, bits);
+    config.total_frames = data_bytes.map(|b| b / (u64::from(fmt.container_bytes) * u64::from(fmt.channels)));
+
+    let output_error = |e: &dyn std::fmt::Display| (2, format!("{}: {e}", a.output));
+    // Refuse the configuration before the output file is touched.
+    Encoder::new(config.clone(), io::Cursor::new(Vec::new())).map_err(|e| (2, e.to_string()))?;
+    let file = File::create(&a.output).map_err(|e| output_error(&e))?;
+    let result = (|| {
+        let mut enc = Encoder::new(config, BufWriter::with_capacity(1 << 20, file)).map_err(|e| (2, e.to_string()))?;
+        let mut buf = Vec::new();
+        loop {
+            let n = wav::read_frames(&mut r, &fmt, 4096, &mut buf).map_err(|e| input_error(&e))?;
+            if n == 0 {
+                break;
+            }
+            enc.write(&buf).map_err(|e| (2, e.to_string()))?;
         }
-        frames += n as u64;
+        enc.finish().map_err(|e| (2, e.to_string()))
+    })();
+    if result.is_err() {
+        // Whatever was written is not a complete stream.
+        let _ = std::fs::remove_file(&a.output);
     }
-    let _ = (frames, &a.output);
-    thdenc::encode_placeholder().map_err(|e| (2, format!("{e} (arrives in step 1 of docs/ENCODER-PLAN.md)")))
+    result.map(|_| ())
 }
 
 fn main() -> ExitCode {

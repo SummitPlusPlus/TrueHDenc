@@ -29,8 +29,17 @@ words in `docs/research/` by a separate research thread.
 
 | Module | Step | Written from |
 |---|---|---|
-| `thdenc/src/lib.rs` | 0 | Skeleton only: crate docs, `VERSION`, a placeholder error. No codec knowledge. |
-| `thdenc-cli/src/main.rs` | 0 | Argument parsing; no codec knowledge. |
+| `thdenc/src/lib.rs` | 0, 1 | Crate docs, `VERSION`, the error type. No codec knowledge beyond the limits named in the messages (Dolby 2018, §2.7 and §4.1). |
+| `thdenc/src/bits.rs` | 1 | Dolby 2018, §3.2 (fields are bit counts, most significant bit first). |
+| `thdenc/src/check.rs` | 1 | Dolby 2018, §4.1 (check nibble), §4.2.10 (major sync CRC), §4.6 (parity, substream CRC), §4.7.2 (restart header CRC, lossless check); the results agree with our checker's (`tools/thdcheck/src/crc.rs`). Tested on the first major sync of Dolby's 7.1 reference. |
+| `thdenc/src/format.rs` | 1 | Dolby 2018, §4.2 (format_info, Tables 3 to 12, 15), §2.7 (18 Mbit/s, rate in 1/16 bit per sample). |
+| `thdenc/src/sync.rs` | 1 | Dolby 2018, §3.3 and §4.2 to §4.3 (major_sync_info, channel_meaning). |
+| `thdenc/src/restart.rs` | 1 | Dolby 2018, §3.3 and §4.7.2 (restart header, Table 20). High-resolution output timing field: the format as truehdd reads it (`truehd/src/utils/timing.rs`, Apache-2.0) and our checker follows (`tools/thdcheck/src/hires.rs`); the writer and its test decoder are our own code, no truehdd code was copied. |
+| `thdenc/src/block.rs` | 1 | Block syntax as our checker reads it (`tools/thdcheck/src/substream.rs`); what to leave unsaid after a restart from Dolby's 7.1 reference (`docs/research/step1-bitstream-core.md` §2). |
+| `thdenc/src/unit.rs` | 1 | Dolby 2018, §3.3, §4.1, §4.5 (substream directory), §4.6 (segment end, end-of-stream marker). |
+| `thdenc/src/encoder.rs` | 1 | The plan's design section (two phases, progress, cancel); timing from Dolby 2018, §2.7 and §4.7.2 and `docs/research/strict-checker.md` (Dolby's schedule); `docs/research/step1-bitstream-core.md` §3. |
+| `thdenc/tests/conformance.rs` | 1 | Our own tests; `thdcheck` is linked as a dev-dependency and judges the streams. It is not part of the encoder. |
+| `thdenc-cli/src/main.rs` | 0, 1 | Argument parsing and the call into the library; no codec knowledge. |
 | `thdenc-cli/src/wav.rs` | 0 | Microsoft's WAVE and WAVE_FORMAT_EXTENSIBLE documentation, EBU Tech 3306 (RF64). |
 
 ## Test bench

@@ -138,11 +138,19 @@ The price: we may never copy code from hz-mlp or subwoofa (GPL-3) or from FFmpeg
 Sketch of the library call, fixed in step 1:
 
 ```rust
-let mut enc = thdenc::Encoder::new(Config { layout, sample_rate, bit_depth, threads }, file)?;
-enc.on_progress(|done, total| { /* progress bar */ });
-enc.write(&pcm)?;              // returns Err(Cancelled) once the cancel flag is set
+let mut config = thdenc::Config::new(layout, sample_rate, bit_depth);
+config.total_frames = Some(frames);            // optional, for the progress total
+let mut enc = thdenc::Encoder::new(config, file)?;   // file: Write + Seek
+enc.on_progress(|p: thdenc::Progress| { /* p.frames_done, p.frames_total */ });
+let stop = enc.cancel_handle();                // Clone + Send: stop.cancel() from the UI thread
+enc.write(&pcm)?;              // interleaved i32; Err(Cancelled) once the handle was used
 let summary = enc.finish()?;   // schedules, stamps, returns size, peak rate, FIFO figures
 ```
+
+This is the interface as built in step 1 (`encoder/thdenc/src/encoder.rs`).
+The sink must be seekable because `finish` stamps fields in every major sync.
+On `Cancelled` or any other error the caller deletes the unfinished file, as
+`thdenc-cli` does.
 
 ## The steps
 
@@ -421,7 +429,7 @@ Threads fill this in as they finish.
 | Step | Phase | Status | Pull request | Work time | Gate result |
 |---|---|---|---|---|---|
 | 0 | A | done 2026-11-30 | #10 | 17:59 to 19:50 UTC (1 h 50 min elapsed, of which about 55 min waiting for the full CI run; about 55 to 60 min of agent work on Opus 5.5) | Met: both Dolby references pass every check; full run reproduces phase 1 on all 320 cases (0 changed); CI green. `docs/research/step0-test-bench.md` |
-| 1 | A | not started | | | |
+| 1 | A | done 2026-11-30 | [#9](https://github.com/SummitPlusPlus/DTS-To-TrueHD/pull/9) | 28 min to the pull request (20:07 to 20:35 CET, CI and merge not counted); estimate 40 to 60 min | Met. 74 of 74 mono and stereo cases: `thdcheck` PASS with no warning, bit for bit in FFmpeg, truehdd and `thdcheck`, `truehdd verify` silent. CI on the pull request: green, `tests/gate.py` 30 of 30 on the quick sets. Notes: `docs/research/step1-bitstream-core.md` |
 | 2 | A | not started | | | |
 | 3 | B | not started | | | |
 | 4 | B | not started | | | |

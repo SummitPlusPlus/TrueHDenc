@@ -664,7 +664,7 @@ pub fn check(data: &[u8], opts: &Options) -> Report {
     rep.fact("Major sync", major_sync_facts(&ms, ms_images.len()));
 
     for s in 0..ms.substreams.min(4) {
-        if hires_headers[s] > 0 && hires_ones[s] == 0 {
+        if crate::hires::never_written(hires_headers[s], hires_ones[s]) {
             rep.add(
                 r::RESTART_HIRES,
                 None,

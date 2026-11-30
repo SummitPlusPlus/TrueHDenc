@@ -13,6 +13,18 @@
 //! * each completed value must continue the previous one, given how many
 //!   access units lie between the two fields.
 
+/// 0 bits before the first field (and between two fields).
+pub const PREAMBLE_BITS: usize = 5;
+
+/// Whether a substream whose restart headers all carry a 0 bit fails to write
+/// the field. Up to five 0 bits are the legal run before a first field, so a
+/// stream of five restart headers or fewer (0.53 s at one per 128 access
+/// units) has not skipped anything; from the sixth 0 on, a field is overdue
+/// and truehdd's state machine reports it as malformed.
+pub fn never_written(restart_headers: usize, one_bits: usize) -> bool {
+    one_bits == 0 && restart_headers > PREAMBLE_BITS
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     Malformed { field_au: usize, reason: &'static str },
@@ -154,6 +166,21 @@ mod tests {
         assert!(faults.is_empty());
         assert_eq!(s.stream_start, Some(1 << 16));
         assert_eq!(s.fields, 1);
+    }
+
+    #[test]
+    fn a_stream_too_short_for_a_field_has_not_skipped_it() {
+        // One to five restart headers, all 0: the run before a first field.
+        for n in 1..=5 {
+            let (s, faults) = drive(&vec![0; n]);
+            assert!(faults.is_empty());
+            assert_eq!(s.fields, 0);
+            assert!(!never_written(n, 0));
+        }
+        let (_, faults) = drive(&[0; 6]);
+        assert_eq!(faults.len(), 1);
+        assert!(never_written(6, 0));
+        assert!(!never_written(6, 1));
     }
 
     #[test]

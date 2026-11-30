@@ -81,6 +81,11 @@ Checks, parity, CRCs, the high-resolution output timing field and the
 per-presentation FIFO model are also here, and give the same figures as
 `truehdd verify` on all our clips.
 
+The timing field starts with five 0 bits, one per restart header, so a stream
+of five or fewer restart headers that never sets the bit has not skipped the
+field. `restart.hires-output-timing` reports "not written" from the sixth
+header on.
+
 ## What it does not check
 
 Use `truehdd verify` next to it for these:

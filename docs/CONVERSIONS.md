@@ -4,7 +4,7 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed).
 
 ## Targets
 
@@ -56,4 +56,11 @@ Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, A
   reached), and the Arc Ultra plays it as Dolby TrueHD 5.1 (Arc test 2, clip E).
 - TrueHD 🔧 7.1: becomes ✅ only when our encoder's output gets PASS from
   `tools/thdcheck`, is lossless in the harness and plays on the Arc.
+- Our encoder `thdenc` after step 1 of `docs/ENCODER-PLAN.md`: mono and stereo
+  only, stored without compression (about 4 % larger than the PCM). All 74
+  mono and stereo harness cases get PASS from `thdcheck` with no warning,
+  decode to the source in FFmpeg, truehdd and `thdcheck`, and pass
+  `truehdd verify` with no diagnostic (`docs/research/step1-bitstream-core.md`).
+  No row of the table is a mono or stereo source and the app does not call
+  `thdenc` yet, so no mark changes. Not yet played on the Arc.
 - (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.

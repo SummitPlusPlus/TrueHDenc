@@ -1,45 +1,109 @@
 //! `thdenc`: a Dolby TrueHD (MLP FBA) encoder, written clean-room in Rust.
 //!
-//! This is the empty skeleton from step 0 of `docs/ENCODER-PLAN.md`. The
-//! library interface (configuration, `write`, `finish`, progress and cancel)
-//! is fixed in step 1, together with the first bitstream writer.
+//! This is the bitstream core (step 1 of `docs/ENCODER-PLAN.md`): mono and
+//! stereo in one substream, stored without prediction or entropy coding. It
+//! writes complete, decodable streams with every check word; compression and
+//! the multichannel layouts follow in later steps and do not change the
+//! interface below.
 //!
-//! Sources every module may be written from, and the ones it may only be
+//! ```
+//! use thdenc::{Config, Encoder, Layout};
+//!
+//! let mut stream = std::io::Cursor::new(Vec::new());
+//! let mut enc = Encoder::new(Config::new(Layout::Stereo, 48_000, 16), &mut stream)?;
+//! enc.write(&[0, 0, 100, -100, 200, -200])?; // interleaved sample frames
+//! let summary = enc.finish()?;
+//! assert_eq!(summary.frames, 3);
+//! assert_eq!(stream.into_inner().len() as u64, summary.bytes);
+//! # Ok::<(), thdenc::Error>(())
+//! ```
+//!
+//! Sources every module was written from, and the ones the encoder is only
 //! tested against, are listed in `encoder/PROVENANCE.md`.
 
 #![forbid(unsafe_code)]
+
+mod bits;
+mod block;
+mod check;
+mod encoder;
+mod format;
+mod restart;
+mod sync;
+mod unit;
+
+pub use encoder::{CancelHandle, Config, Encoder, Progress, Summary};
+pub use format::Layout;
 
 /// Version of this crate, as written by the command-line program.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Errors the encoder can return.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// The encoder does not write streams yet (step 0 skeleton).
-    NotImplemented,
+    /// TrueHD carries 44.1, 48, 88.2, 96, 176.4 and 192 kHz only.
+    UnsupportedSampleRate(u32),
+    /// The input must have 16 to 24 bits per sample.
+    UnsupportedBitDepth(u8),
+    /// `write` was given a number of samples that is not a whole number of
+    /// sample frames.
+    PartialFrame { samples: usize, channels: usize },
+    /// A sample does not fit the configured bit depth.
+    SampleOutOfRange { value: i32, bit_depth: u8 },
+    /// `finish` was called before any audio was written.
+    NoAudio,
+    /// An access unit came out longer than the format can describe.
+    AccessUnitTooLarge { access_unit: u64 },
+    /// An access unit would exceed TrueHD's limit of 18 Mbit/s.
+    DataRateTooHigh { access_unit: u64 },
+    /// The encoder was stopped through its [`CancelHandle`].
+    Cancelled,
+    /// An earlier call failed, so the stream cannot be continued.
+    Aborted,
+    /// The sink failed.
+    Io(std::io::Error),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::NotImplemented => f.write_str("encoding is not implemented yet"),
+            Error::UnsupportedSampleRate(rate) => write!(
+                f,
+                "sample rate {rate} Hz is not supported (TrueHD carries 44100, 48000, 88200, 96000, 176400 and 192000 Hz)"
+            ),
+            Error::UnsupportedBitDepth(bits) => {
+                write!(f, "{bits} bits per sample is not supported (TrueHD carries 16 to 24 bits)")
+            }
+            Error::PartialFrame { samples, channels } => {
+                write!(f, "{samples} samples are not a whole number of {channels}-channel sample frames")
+            }
+            Error::SampleOutOfRange { value, bit_depth } => write!(f, "sample {value} does not fit {bit_depth} bits"),
+            Error::NoAudio => f.write_str("no audio was written"),
+            Error::AccessUnitTooLarge { access_unit } => {
+                write!(f, "access unit {access_unit} is longer than 8190 bytes")
+            }
+            Error::DataRateTooHigh { access_unit } => {
+                write!(f, "access unit {access_unit} exceeds the 18 Mbit/s limit of TrueHD")
+            }
+            Error::Cancelled => f.write_str("encoding was cancelled"),
+            Error::Aborted => f.write_str("encoding stopped after an earlier error"),
+            Error::Io(e) => write!(f, "writing the stream failed: {e}"),
         }
     }
 }
 
-impl std::error::Error for Error {}
-
-/// Placeholder for the encoder entry point. Always returns
-/// [`Error::NotImplemented`] until step 1 replaces it with the real interface.
-pub fn encode_placeholder() -> Result<(), Error> {
-    Err(Error::NotImplemented)
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn skeleton_reports_not_implemented() {
-        assert_eq!(super::encode_placeholder(), Err(super::Error::NotImplemented));
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
     }
 }
