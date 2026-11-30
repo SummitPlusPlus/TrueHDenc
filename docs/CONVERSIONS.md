@@ -4,7 +4,7 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed).
 
 ## Targets
 
