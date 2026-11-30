@@ -1,0 +1,24 @@
+arc_test2_1_C_FLAC71_repeat.log: [   0.171][v][ao/wasapi] requested format: 48000 Hz, 7.1 channels, s32
+arc_test2_1_C_FLAC71_repeat.log: [   0.182][v][ao/wasapi] Accepted as 7.1 s32 @ 48000hz -> 7.1 s32 (32/24 bits) @ 48000hz (exclusive)
+arc_test2_1_C_FLAC71_repeat.log: [   0.189][i][cplayer] AO: [wasapi] 48000Hz 7.1 8ch s32
+arc_test2_2_D0_Dolby71_untouched.log: [   0.157][v][ao/wasapi] requested format: 192000 Hz, 7.1 channels, spdif-truehd
+arc_test2_2_D0_Dolby71_untouched.log: [   0.165][v][ao/wasapi] Accepted as 7.1 spdif-truehd @ 192000hz -> 7.1 spdif-truehd (16/16 bits) @ 192000hz (exclusive)
+arc_test2_2_D0_Dolby71_untouched.log: [   0.172][i][cplayer] AO: [wasapi] 192000Hz 7.1 8ch spdif-truehd
+arc_test2_3_D1_Dolby71_layout0x3C.log: [   0.159][v][ao/wasapi] requested format: 192000 Hz, 7.1 channels, spdif-truehd
+arc_test2_3_D1_Dolby71_layout0x3C.log: [   0.167][v][ao/wasapi] Accepted as 7.1 spdif-truehd @ 192000hz -> 7.1 spdif-truehd (16/16 bits) @ 192000hz (exclusive)
+arc_test2_3_D1_Dolby71_layout0x3C.log: [   0.175][i][cplayer] AO: [wasapi] 192000Hz 7.1 8ch spdif-truehd
+arc_test2_4_D2_Dolby71_metadata_zeroed.log: [   0.161][v][ao/wasapi] requested format: 192000 Hz, 7.1 channels, spdif-truehd
+arc_test2_4_D2_Dolby71_metadata_zeroed.log: [   0.169][v][ao/wasapi] Accepted as 7.1 spdif-truehd @ 192000hz -> 7.1 spdif-truehd (16/16 bits) @ 192000hz (exclusive)
+arc_test2_4_D2_Dolby71_metadata_zeroed.log: [   0.177][i][cplayer] AO: [wasapi] 192000Hz 7.1 8ch spdif-truehd
+arc_test2_5_D5_Dolby51_cut.log: [   0.160][v][ao/wasapi] requested format: 192000 Hz, 7.1 channels, spdif-truehd
+arc_test2_5_D5_Dolby51_cut.log: [   0.167][v][ao/wasapi] Accepted as 7.1 spdif-truehd @ 192000hz -> 7.1 spdif-truehd (16/16 bits) @ 192000hz (exclusive)
+arc_test2_5_D5_Dolby51_cut.log: [   0.174][i][cplayer] AO: [wasapi] 192000Hz 7.1 8ch spdif-truehd
+arc_test2_6_E_FFmpeg_TrueHD51.log: [   0.159][v][ao/wasapi] requested format: 192000 Hz, 7.1 channels, spdif-truehd
+arc_test2_6_E_FFmpeg_TrueHD51.log: [   0.166][v][ao/wasapi] Accepted as 7.1 spdif-truehd @ 192000hz -> 7.1 spdif-truehd (16/16 bits) @ 192000hz (exclusive)
+arc_test2_6_E_FFmpeg_TrueHD51.log: [   0.174][i][cplayer] AO: [wasapi] 192000Hz 7.1 8ch spdif-truehd
+arc_test2_7_G_FLAC51.log: [   0.159][v][ao/wasapi] requested format: 48000 Hz, 5.1(side) channels, s32
+arc_test2_7_G_FLAC51.log: [   0.170][v][ao/wasapi] Accepted as 5.1(side) s32 @ 48000hz -> 5.1(side) s32 (32/24 bits) @ 48000hz (exclusive)
+arc_test2_7_G_FLAC51.log: [   0.177][i][cplayer] AO: [wasapi] 48000Hz 5.1(side) 6ch s32
+arc_test2_8_B2_subwoofa71_layout0x7C.log: [   0.159][v][ao/wasapi] requested format: 192000 Hz, 7.1 channels, spdif-truehd
+arc_test2_8_B2_subwoofa71_layout0x7C.log: [   0.166][v][ao/wasapi] Accepted as 7.1 spdif-truehd @ 192000hz -> 7.1 spdif-truehd (16/16 bits) @ 192000hz (exclusive)
+arc_test2_8_B2_subwoofa71_layout0x7C.log: [   0.174][i][cplayer] AO: [wasapi] 192000Hz 7.1 8ch spdif-truehd
