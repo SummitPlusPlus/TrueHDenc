@@ -30,11 +30,18 @@
 param(
     [string]$Ip,
     [double]$Interval = 0.5,
-    [string]$Mpv = (Join-Path $PSScriptRoot "mpv\mpv.exe"),
-    [string]$ClipFolder = (Join-Path $PSScriptRoot "clips"),
+    [string]$Mpv,
+    [string]$ClipFolder,
     [switch]$WatchOnly,
-    [string]$LogDir = (Join-Path $PSScriptRoot "logs")
+    [string]$LogDir
 )
+
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty inside param() defaults, so the
+# defaults are filled in here.
+$Here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
+if (-not $Mpv) { $Mpv = Join-Path $Here "mpv\mpv.exe" }
+if (-not $ClipFolder) { $ClipFolder = Join-Path $Here "clips" }
+if (-not $LogDir) { $LogDir = Join-Path $Here "logs" }
 
 $ErrorActionPreference = "Stop"
 
@@ -208,7 +215,7 @@ foreach ($c in $clips) {
 
 Write-Log ""
 Write-Log ("Finished {0}" -f (Get-Date -Format "yyyy-MM-dd HH:mm"))
-$zip = Join-Path $PSScriptRoot ("arc-test-2-results-{0}.zip" -f $stamp)
+$zip = Join-Path $Here ("arc-test-2-results-{0}.zip" -f $stamp)
 Compress-Archive -Path (Join-Path $LogDir "*$stamp*") -DestinationPath $zip -Force
 Write-Host ""
 Write-Host "Finished. Please send this file back in the project thread:" -ForegroundColor Green
