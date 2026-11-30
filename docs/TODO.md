@@ -20,8 +20,13 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [x] Arc test 2 (`docs/research/arc-test-2.md`), 2026-11-30: the silence is caused by
       `substream_info` 0x3C; 0x7C makes 7.1 TrueHD play; B's decode faults cause dropouts;
       FFmpeg-coded 5.1 TrueHD plays.
-- [ ] Strict TrueHD checker on top of `truehdd verify` (high effort), awaiting GO. Proposed in the
-      phase 2 plan: https://claude.ai/artifact/Dv24ryeQCutgmXvoowAegt
+- [x] Strict TrueHD checker `tools/thdcheck/` (2026-11-30): Dolby's references pass clean, the
+      silent and dropout clips of Arc tests 1 and 2 fail for the reasons the tests found.
+      Findings: `docs/research/strict-checker.md`. An encoder is done when it returns PASS.
+- [ ] Run `thdcheck` on every stream in `tests/harness.py`, next to `truehdd verify`
+      (it decodes the 2ch and 6ch presentations too, which the harness does not check today).
+- [ ] Get a complete Dolby TrueHD stream (first and last second of a title): our references
+      are cut from one minute in, so they show neither how Dolby starts nor ends a stream.
 - [ ] After test 2: choose the encoder base (extend hz-mlp as a separate GPL-3 program,
       patch FFmpeg, or FLAC only for 7.1), then the encoder threads (high effort):
       3-substream 0x7C layout with folds; Dolby metadata, DEE timing and limits;

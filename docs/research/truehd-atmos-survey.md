@@ -83,6 +83,7 @@ Not applicable to non-Atmos 7.1: the Evolution frame and its keyed HMAC, which o
 
 - Swift_TrueHD `VALIDATION.md`: the gap before an access unit is at least ceil(bytes × 128 / peak_code). DEE picks the lowest peak code that keeps the whole schedule inside a 3,600-sample (75 ms at 48 kHz) window. The author reports matching 111,700 timing fields against DEE output (claim not independently checked).
 - harlettizer `docs/mlp.md`: the same rule expressed in 16-bit words (ceil(words × 256 / peak)); Dolby reference gaps range 17 to 129 samples, mean 40.002.
+- **Confirmed on our own references (2026-11-30, [strict-checker.md](strict-checker.md)):** all 71,935 access units of each Dolby reference arrive exactly at min(output time − one frame, next arrival − ceil(words × 256 / peak)). `tools/thdcheck` tests every stream against this schedule. The "lowest peak that fits 3,600 samples" part is still unconfirmed: our references are excerpts.
 
 **What our clips do.** Both Arc clips use a fixed gap of 40 samples and declare about twice Dolby's peak (A 9.83, B 9.60 Mbit/s against 4.70 for the Dolby 7.1 reference and 5.88 for the Atmos reference). None of the four streams breaks the 18 Mbit/s rule. Output minus input timing at restarts is 360 samples in A, 40 in B and 43 to 80 in Dolby's streams, all well inside 75 ms.
 
@@ -254,7 +255,7 @@ Clip A can't be repaired this way, because no legal value describes 7.1 in two s
 - `channel_meaning`, modifiers, dialnorm and mix level set the way Dolby's reference sets them.
 - DEE-style input timing: lowest peak code that fits a 3,600-sample window, rate never above 18 Mbit/s, major sync every 8 to 128 access units.
 - Limit 7.1 to 96 kHz or lower and 24-bit.
-- Add a strict checker to our test harness for the `substream_info` table, presentations, sync words and timing, because truehdd accepts clip A as conformant; also run the current truehdd verify (FIFO caps, high-resolution timing, disc rules) on every encoder output.
+- Add a strict checker to our test harness for the `substream_info` table, presentations, sync words and timing, because truehdd accepts clip A as conformant (done 2026-11-30: `tools/thdcheck`, see [strict-checker.md](strict-checker.md)); also run the current truehdd verify (FIFO caps, high-resolution timing, disc rules) on every encoder output.
 - Mux with mkvmerge; Swift_TrueHD recommends `--timestamp-scale 1000` (to be tested, not proven).
 
 **Effect on the base decision.** Both FFmpeg's `mlpenc` and hz-mlp need a third substream with folds, so this research doesn't settle the choice by itself. Test kit 2 tells us whether fixing the layout is enough before we spend effort on either. Phase 2 encoder work would benefit from a high effort level.

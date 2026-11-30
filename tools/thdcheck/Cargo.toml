@@ -1,0 +1,17 @@
+[package]
+name = "thdcheck"
+version = "0.1.0"
+edition = "2021"
+description = "Strict conformance checker for Dolby TrueHD (MLP FBA) elementary streams"
+publish = false
+
+# No dependencies on purpose: the checker has to build anywhere the app builds,
+# and its verdict must not move with a third-party crate.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false
+
+[profile.dev]
+opt-level = 2

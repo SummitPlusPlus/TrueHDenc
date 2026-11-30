@@ -17,6 +17,7 @@ structured 7.1 TrueHD stream. Part 2 is the Windows app.
 | `tests/gen_samples.py` | Deterministic multichannel WAV generator (12 layouts, 16/24-bit, 44.1-192 kHz, 11 signals, awkward lengths). |
 | `tests/harness.py` | Encoder-neutral harness: encode, inspect, decode with two decoders, sample-exact compare, check every presentation, remux to MKV. |
 | `tests/tools/thd_inspect.py` | TrueHD bitstream inspector: major syncs, substreams, restart headers, matrices, all checksums. |
+| `tools/thdcheck/` | Strict TrueHD conformance checker (Rust, no dependencies). An encoder is done when it returns PASS. |
 | `tests/reference/` | Real Dolby TrueHD 7.1 reference clip and its inspection report. |
 | `docs/research/` | Research notes and benchmark results. |
 
@@ -30,6 +31,7 @@ pip install numpy
 python3 tests/gen_samples.py tests/out/samples --set all
 python3 tests/harness.py tests/out/samples tests/out/run --encoder ffmpeg,harlettizer,subwoofa
 python3 tests/tools/thd_inspect.py tests/reference/sample_7.1_TrueHD.mka
+cargo run --release --manifest-path tools/thdcheck/Cargo.toml -- tests/reference/sample_7.1_TrueHD.mka
 ```
 
 `tests/out/` and `build/` are not committed.
