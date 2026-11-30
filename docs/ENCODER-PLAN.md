@@ -1,6 +1,6 @@
 # Build plan: our own Rust TrueHD encoder
 
-**Status: proposed 2026-11-30, waiting for Chris's GO. Nothing here is built yet.**
+**Status: proposed 2026-11-30, waiting for Chris's GO for phase A. Nothing here is built yet.**
 
 Chris chose option B on 2026-11-30: write our own TrueHD encoder in Rust instead of
 extending hz-mlp or patching FFmpeg. This file is the working copy of the plan for
@@ -20,10 +20,29 @@ when that gate is met.
 - **Estimate:** 6 to 10 hours of agent work, 3.5 to 6 of them on Fable 5.2
   (roughly 22 to 38 % of Chris's weekly Fable limit). One data point stands behind
   it, see [Budget](#budget).
-- **Chris:** one GO, and two listening tests of about 15 minutes (an early one
-  after step 4, Arc test 3 after step 8).
+- **Chris:** a GO for each of four [phases](#phases-chris-gives-the-go-for), and
+  two listening tests of about 15 minutes (an early one after step 4, Arc test 3
+  after step 8).
 - **Change to `docs/PLAN.md`:** FFmpeg stays unpatched and only decodes and muxes.
   The app links the encoder as a library instead of calling a patched ffmpeg.
+
+## Phases Chris gives the GO for
+
+Chris wants to release the work phase by phase to keep an eye on the budget
+(2026-11-30). The ten steps are grouped into four phases. Each phase ends with
+something concrete and a budget report, and the next phase waits for his GO.
+
+| Phase | Steps | What exists at the end | Work time | Share of weekly Fable limit |
+|---|---|---|---|---|
+| A Foundation | 0, 1, 2 | Test bench, CI, and a lossless mono and stereo encoder that passes three decoders | 1 h 50 to 2 h 45 | 8 to 12 % |
+| B Surround | 3, 4 | 5.1 and 7.1 with the right layout and real folds, plus a clip for the early Arc check | 1 h 15 to 2 h 15 | 7.5 to 13.5 % |
+| C Dolby grade | 5, 6 | Size measured against Dolby's own stream, Dolby timing, `thdcheck` PASS with no warning | 1 h 40 to 3 h | 6 to 12 % |
+| D Release | 7, 8, 9 | All layouts, the Windows build, the Arc test 3 kit and the final listening test | 1 h 15 to 2 h | none, all on Opus 5.5 |
+
+The report after each phase gives the real work time and the share of the limit
+it used next to these estimates, and a corrected estimate for what is left.
+Inside a phase each step starts as soon as the one before it has met its gate.
+No thread starts a step of a phase Chris has not released.
 
 ## What we start from
 
@@ -76,7 +95,7 @@ with the encoder, so it remains an independent judge.
 | `tests/harness.py` | Gets `thdenc` as an encoder, the `thdcheck` verdict per stream, and a comparison of every presentation across decoders. |
 | `encoder/PROVENANCE.md` | Per module, the sources it was written from. |
 
-### License: Apache-2.0 (recommended, Chris to confirm with the GO)
+### License: Apache-2.0 (confirmed by Chris, 2026-11-30)
 
 - Lets us reuse code from truehdd (Apache-2.0) with credit in a `NOTICE` file.
 - Carries an explicit patent grant from contributors, which MIT does not.
@@ -355,9 +374,10 @@ more often than a checker does. All of it is an estimate.
 
 ## How the work runs
 
-Chris talks to one place, the project chat. It starts each step's thread when
-the previous gate is met and reports in one line what was finished, with the
-measured numbers and the running total against this estimate.
+Chris talks to one place, the project chat. Within a released phase it starts
+each step's thread when the previous gate is met and reports in one line what
+was finished. At the end of a phase it stops, reports the measured numbers and
+the budget used against this estimate, and waits for Chris's GO.
 
 - Each thread does one step: it reads this plan and the research notes, builds
   the step, opens one pull request and merges it itself once the gate is met.
@@ -365,7 +385,7 @@ measured numbers and the running total against this estimate.
   the finished item ticked in `docs/TODO.md`, `docs/CONVERSIONS.md` updated
   whenever a mark changes, and the step's status and work time recorded in this
   file.
-- Chris is asked only when a gate is missed twice, a decision would change the
+- Chris is asked only when a phase ends, a gate is missed twice, a decision would change the
   goal, or an Arc test is due.
 - Threads stay short. A thread that grows beyond its step hands the rest to a
   new one.
@@ -384,8 +404,7 @@ measured numbers and the running total against this estimate.
 
 ## What Chris is asked for
 
-1. **GO**, for the whole chain (recommended) or step by step, and a yes or no on
-   Apache-2.0.
+1. **GO per phase**, starting with phase A. (Apache-2.0 is confirmed.)
 2. **Two listening tests** of about 15 minutes each: the early check after step
    4 and Arc test 3 after step 8.
 3. **If available, not required to start:** a complete Dolby TrueHD 7.1 track
@@ -397,15 +416,15 @@ measured numbers and the running total against this estimate.
 
 Threads fill this in as they finish.
 
-| Step | Status | Pull request | Work time | Gate result |
-|---|---|---|---|---|
-| 0 | not started | | | |
-| 1 | not started | | | |
-| 2 | not started | | | |
-| 3 | not started | | | |
-| 4 | not started | | | |
-| 5 | not started | | | |
-| 6 | not started | | | |
-| 7 | not started | | | |
-| 8 | not started | | | |
-| 9 | not started | | | |
+| Step | Phase | Status | Pull request | Work time | Gate result |
+|---|---|---|---|---|---|
+| 0 | A | not started | | | |
+| 1 | A | not started | | | |
+| 2 | A | not started | | | |
+| 3 | B | not started | | | |
+| 4 | B | not started | | | |
+| 5 | C | not started | | | |
+| 6 | C | not started | | | |
+| 7 | D | not started | | | |
+| 8 | D | not started | | | |
+| 9 | D | not started | | | |
