@@ -1,15 +1,17 @@
 # Encoder test bench (docs/ENCODER-PLAN.md, step 0).
 #
-# Every push and pull request: Rust tests on Linux, a Windows build check, and
+# Every pull request (and pushes to main): Rust tests on Linux, a Windows build check, and
 # the harness on the quick sets (stress, real audio, awkward lengths) with every
 # encoder, plus both Dolby references through all strict checks.
 # "Run workflow" with full=true runs the whole corpus (phase 1's 320 cases and
 # the new ones) and compares the verdicts with the phase 1 baseline.
 name: CI
 
+# Not on every push to a work branch: the repository is private, so runs use
+# Actions minutes (Chris, 2026-11-30). Open a pull request or use "Run workflow".
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
