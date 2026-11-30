@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use crate::bits::BitWriter;
 use crate::check::LosslessCheck;
-use crate::coder::{self, Tuning};
+use crate::coder::{self, Interval, Presentation, Tuning};
+use crate::fold::Fold;
 use crate::format::{Format, Layout, MAJOR_SYNC_INTERVAL};
+use crate::matrix::Syntax;
 use crate::restart::{HiresTiming, RestartHeader, SyncWord};
 use crate::sync::MajorSync;
 use crate::unit;
@@ -149,8 +151,9 @@ pub struct Encoder<W: Write + Seek> {
     tuning: Tuning,
     frames_in: u64,
     access_units: u64,
-    /// Lossless check of the restart interval being written.
-    lossless: LosslessCheck,
+    /// Per substream, the lossless check of the restart interval before the
+    /// one being written: the next restart header carries it.
+    lossless: Vec<u8>,
     hires: HiresTiming,
     /// Stream offsets of every `major_sync_info()`.
     major_sync_offsets: Vec<u64>,
@@ -178,7 +181,7 @@ impl<W: Write + Seek> Encoder<W> {
             tuning: Tuning { iir: config.iir_prediction },
             frames_in: 0,
             access_units: 0,
-            lossless: LosslessCheck::default(),
+            lossless: vec![0; format.substreams],
             hires: HiresTiming::new(),
             major_sync_offsets: Vec::new(),
             peak: 0,
@@ -255,7 +258,7 @@ impl<W: Write + Seek> Encoder<W> {
         self.encode_interval(&last, Some(padding))?;
         self.hand_over()?;
 
-        let major_sync = MajorSync::new(&self.format, 1, self.peak).to_bytes();
+        let major_sync = MajorSync::new(&self.format, self.peak).to_bytes();
         for &offset in &self.major_sync_offsets {
             self.sink.seek(SeekFrom::Start(self.base + offset))?;
             self.sink.write_all(&major_sync)?;
@@ -293,10 +296,13 @@ impl<W: Write + Seek> Encoder<W> {
         self.hand_over()?;
         self.report_progress((self.access_units * spa as u64).min(self.frames_in));
 
-        let interval = coder::encode_interval(samples, format.channels, spa, self.tuning);
-        let units = interval.segments.len();
-        let max_chan = format.channels as u32 - 1;
-        for (index, blocks) in interval.segments.into_iter().enumerate() {
+        let substreams = code_substreams(samples, &format, self.tuning, end_of_stream.unwrap_or(0));
+        let units = samples.len() / format.values_per_au();
+        let mut blocks: Vec<_> = substreams.iter().map(|s| s.interval.segments.iter()).collect();
+        // One bit of the timing field per restart point, the same in every
+        // substream.
+        let hires = self.hires.next_bit(self.access_units * spa as u64);
+        for index in 0..units {
             let major = index == 0;
             // Timing. output_timing is the sample number of the unit's first
             // sample (2018, §4.7.2), so the stream starts at sample 0. Every
@@ -308,42 +314,42 @@ impl<W: Write + Seek> Encoder<W> {
             let sample_number = self.access_units * spa as u64;
             let output_timing = sample_number as u16;
             let input_timing = output_timing.wrapping_sub(spa as u16);
-
-            let w = if major {
-                let mut w = BitWriter::with_capacity(blocks.bit_len() / 8 + 32);
-                w.put_bit(true); // block_header_exists
-                w.put_bit(true); // restart_header_exists
-                let ch_assign: Vec<u32> = (0..=max_chan).collect();
-                RestartHeader {
-                    sync_word: SyncWord::A,
-                    output_timing,
-                    min_chan: 0,
-                    max_chan,
-                    max_matrix_chan: max_chan,
-                    dither_shift: 0,
-                    dither_seed: 0,
-                    max_shift: 0,
-                    max_lsbs: interval.max_lsbs,
-                    max_bits: interval.max_bits,
-                    lossless_check: self.lossless.value(),
-                    hires_output_timing: self.hires.next_bit(sample_number),
-                    ch_assign: &ch_assign,
-                }
-                .write(&mut w);
-                self.lossless = LosslessCheck::default();
-                w.append(&blocks);
-                w
-            } else {
-                blocks
-            };
             let end = if index + 1 == units { end_of_stream } else { None };
-            let segment = unit::finish_segment(w, end);
+
+            let mut segments = Vec::with_capacity(substreams.len());
+            for ((sub, blocks), check) in substreams.iter().zip(&mut blocks).zip(&self.lossless) {
+                let blocks = blocks.next().expect("one segment per access unit");
+                let mut w = BitWriter::with_capacity(blocks.bit_len() / 8 + 32);
+                if major {
+                    w.put_bit(true); // block_header_exists
+                    w.put_bit(true); // restart_header_exists
+                    let ch_assign: Vec<u32> = (0..=sub.max_matrix_chan).collect();
+                    RestartHeader {
+                        sync_word: sub.sync_word,
+                        output_timing,
+                        min_chan: sub.min_chan,
+                        max_chan: sub.max_chan,
+                        max_matrix_chan: sub.max_matrix_chan,
+                        dither_shift: 0,
+                        dither_seed: 0,
+                        max_shift: sub.max_shift,
+                        max_lsbs: sub.interval.max_lsbs,
+                        max_bits: sub.max_bits,
+                        lossless_check: *check,
+                        hires_output_timing: hires,
+                        ch_assign: &ch_assign,
+                    }
+                    .write(&mut w);
+                }
+                w.append(blocks);
+                segments.push(unit::finish_segment(w, end));
+            }
 
             // The peak rate is not known yet. The limit stands in until
             // `finish` writes the real value, so that an unfinished stream
             // stays legal.
-            let major_sync = major.then(|| MajorSync::new(&format, 1, format.peak_limit).to_bytes());
-            let unit = unit::assemble(input_timing, major_sync.as_ref(), std::slice::from_ref(&segment))
+            let major_sync = major.then(|| MajorSync::new(&format, format.peak_limit).to_bytes());
+            let unit = unit::assemble(input_timing, major_sync.as_ref(), &segments)
                 .ok_or(Error::AccessUnitTooLarge { access_unit: self.access_units })?;
             // The rate this unit needs: its bits over the time until the next
             // unit arrives, one frame later. The last unit has no successor
@@ -363,11 +369,8 @@ impl<W: Write + Seek> Encoder<W> {
             self.out.extend_from_slice(&unit);
             self.access_units += 1;
         }
-
-        for frame in samples.chunks_exact(format.channels) {
-            for (channel, &sample) in frame.iter().enumerate() {
-                self.lossless.add(channel, sample);
-            }
+        for (check, sub) in self.lossless.iter_mut().zip(&substreams) {
+            *check = sub.lossless_check;
         }
         Ok(())
     }
@@ -400,6 +403,113 @@ impl<W: Write + Seek> Encoder<W> {
             self.state = State::Failed;
         }
         result
+    }
+}
+
+/// One substream's part of a restart interval: its coded channels and what
+/// its restart header says about the presentation it completes.
+struct CodedSubstream {
+    interval: Interval,
+    sync_word: SyncWord,
+    min_chan: u32,
+    max_chan: u32,
+    max_matrix_chan: u32,
+    max_shift: u32,
+    /// Bits of the presentation's largest sample, sign included, as Dolby's
+    /// encoder counts them (`docs/research/step2-lossless-coding.md` §1).
+    max_bits: u32,
+    /// Check word over the presentation's samples; the next restart header
+    /// carries it.
+    lossless_check: u8,
+}
+
+/// `max_bits` and the lossless check of a presentation: `pcm` is what a
+/// decoder outputs for it, interleaved in matrix channel order.
+fn presentation_words(pcm: &[i32], channels: usize) -> (u32, u8) {
+    let mut check = LosslessCheck::default();
+    let mut magnitude = 0u32;
+    for frame in pcm.chunks_exact(channels) {
+        for (channel, &sample) in frame.iter().enumerate() {
+            check.add(channel, sample);
+            magnitude |= (sample ^ (sample >> 31)) as u32;
+        }
+    }
+    ((32 - magnitude.leading_zeros() + 1).min(24), check.value())
+}
+
+/// Code one restart interval of `samples` (interleaved 24-bit values, whole
+/// access units, the last `padding` sample periods being the zeros that
+/// complete the stream's last unit) into the substreams of `format`'s layout.
+fn code_substreams(samples: &[i32], format: &Format, tuning: Tuning, padding: usize) -> Vec<CodedSubstream> {
+    let spa = format.samples_per_au;
+    match format.channels {
+        // 5.1: substream 0 stores a stereo downmix, substream 1 the centre,
+        // LFE and surrounds, and substream 1's matrices undo the downmix
+        // (`fold.rs`). Each substream's check words are those of the
+        // presentation it completes.
+        6 => {
+            let fold = Fold::new(samples);
+            let downmix = Presentation {
+                matrices: &fold.downmix,
+                matrix_channels: 2,
+                own_step: Some(fold.step),
+                ..Presentation::default()
+            };
+            let front = coder::encode_interval(&fold.front, 2, spa, tuning, &downmix, padding);
+            let (stereo_bits, stereo_check) = presentation_words(&fold.stereo(), 2);
+
+            let restore = Presentation {
+                matrices: &fold.restore,
+                syntax: Syntax::B,
+                matrix_channels: 6,
+                output_shift: fold.shift,
+                steps_below: &[fold.step; 2],
+                own_step: None,
+                bypass: &fold.bypass,
+            };
+            let rest = coder::encode_interval(&fold.rest, 4, spa, tuning, &restore, padding);
+            let (bits, check) = presentation_words(samples, 6);
+            vec![
+                CodedSubstream {
+                    interval: front,
+                    sync_word: SyncWord::A,
+                    min_chan: 0,
+                    max_chan: 1,
+                    max_matrix_chan: 1,
+                    max_shift: 0,
+                    max_bits: stereo_bits,
+                    lossless_check: stereo_check,
+                },
+                CodedSubstream {
+                    interval: rest,
+                    // The word Dolby's encoder writes in substream 1.
+                    sync_word: SyncWord::B,
+                    min_chan: 2,
+                    max_chan: 5,
+                    max_matrix_chan: 5,
+                    max_shift: fold.shift,
+                    max_bits: bits,
+                    lossless_check: check,
+                },
+            ]
+        }
+        // Mono and stereo: one substream that stores the input as it is.
+        channels => {
+            let plain = Presentation { matrix_channels: channels, ..Presentation::default() };
+            let interval = coder::encode_interval(samples, channels, spa, tuning, &plain, padding);
+            let (max_bits, lossless_check) = presentation_words(samples, channels);
+            let max_chan = channels as u32 - 1;
+            vec![CodedSubstream {
+                interval,
+                sync_word: SyncWord::A,
+                min_chan: 0,
+                max_chan,
+                max_matrix_chan: max_chan,
+                max_shift: 0,
+                max_bits,
+                lossless_check,
+            }]
+        }
     }
 }
 

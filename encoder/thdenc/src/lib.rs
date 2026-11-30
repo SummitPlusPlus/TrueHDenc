@@ -1,9 +1,11 @@
 //! `thdenc`: a Dolby TrueHD (MLP FBA) encoder, written clean-room in Rust.
 //!
-//! Mono and stereo so far (steps 1 and 2 of `docs/ENCODER-PLAN.md`): one
-//! substream, with every check word, coded losslessly with prediction filters
-//! and Huffman codes chosen by counting bits. The multichannel layouts follow
-//! in later steps and do not change the interface below.
+//! Mono, stereo and 5.1 so far (steps 1 to 3 of `docs/ENCODER-PLAN.md`), with
+//! every check word, coded losslessly with prediction filters and Huffman
+//! codes chosen by counting bits. A 5.1 stream has two substreams: the first
+//! is a real stereo downmix for 2-channel decoders, and both together return
+//! the six input channels bit for bit ([`Layout::Surround51`]). 7.1 and the
+//! other layouts follow in later steps and do not change the interface below.
 //!
 //! ```
 //! use thdenc::{Config, Encoder, Layout};
@@ -28,7 +30,9 @@ mod check;
 mod coder;
 mod encoder;
 mod entropy;
+mod fold;
 mod format;
+mod matrix;
 mod predict;
 mod restart;
 mod sync;

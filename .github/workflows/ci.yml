@@ -161,10 +161,10 @@ jobs:
           python3 tests/harness.py out/samples out/harness --encoder thdenc,ffmpeg,harlettizer,subwoofa \
             --baseline docs/research/baseline-2026-11-30/results.json.gz
           sed -n '1,/^## Cases/p' out/harness/report.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Encoder gate (every mono and stereo case of thdenc)
+      - name: Encoder gate (every mono, stereo and 5.1 case of thdenc)
         run: |
           rc=0
-          python3 tests/gate.py out/harness/results.json --layouts mono,stereo > out/harness/gate.txt || rc=$?
+          python3 tests/gate.py out/harness/results.json --layouts mono,stereo,5.1 > out/harness/gate.txt || rc=$?
           cat out/harness/gate.txt
           { echo '## Encoder gate'; echo '```'; cat out/harness/gate.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $rc

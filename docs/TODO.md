@@ -33,13 +33,15 @@ The project's open work. Tick an item off in the same PR that finishes it.
       fallback if a checker-clean stream still fails on the Arc).
 - [ ] Build the encoder `thdenc` as laid out in `docs/ENCODER-PLAN.md` (steps 0 to 9, each
       with its gate, grouped into phases A to D). Chris releases one phase at a time:
-      phase A (steps 0 to 2) released 2026-11-30, phases B to D not yet. Step 0 (test
+      phases A (steps 0 to 2) and B (steps 3 and 4) released 2026-11-30, C and D not yet. Step 0 (test
       bench, skeleton, CI) done. Step 1 (bitstream core: mono and stereo, stored without
       compression, every check word, library interface) done; findings in
       `docs/research/step1-bitstream-core.md`. Step 2 (lossless coding: FIR and IIR
       prediction, the three code books, parameters chosen by counting bits) done; on
       real mono and stereo audio the streams are smaller than FFmpeg's and hz-mlp's,
-      findings in `docs/research/step2-lossless-coding.md`. Each step's thread fills
+      findings in `docs/research/step2-lossless-coding.md`. Step 3 (5.1 in two
+      substreams with a real stereo downmix that never has to be dropped) done;
+      findings in `docs/research/step3-surround-fold.md`. Each step's thread fills
       in the step log at the end of that file.
 - [x] Arc test runner `tools/arc-monitor/` (bundled mpv, logs Sonos `HTAudioIn`): worked on
       the HTPC 2026-11-30. Next kits need a video that matches the audio.

@@ -127,10 +127,24 @@ fn judge(what: &str, stream: &[u8], samples: &[i32], channels: usize, bits: u8) 
 
     let decoded = report.facts.iter().find(|(k, _)| k.starts_with("Decoded presentations")).expect("decoded");
     let Value::List(presentations) = &decoded.1 else { panic!("not a list") };
-    assert_eq!(presentations.len(), 1, "{what}: one presentation");
-    let p = &presentations[0];
+    // 5.1 carries a stereo downmix in substream 0 and the six channels in
+    // both substreams together; mono and stereo are one presentation (the
+    // checker names the channels of a 2-channel decoder L and R, also when
+    // there is only one).
+    let expected: &[&str] = if channels == 6 { &["L R", "L R C LFE Ls Rs"] } else { &[["L", "L R"][channels - 1]] };
+    assert_eq!(presentations.len(), expected.len(), "{what}: presentations");
+    // Every restart interval but the last is closed by a restart header that
+    // carries its check word, for each presentation on its own.
+    let intervals = units.div_ceil(128);
+    let all_passed = format!("{0} of {0} passed", intervals - 1);
+    for (p, labels) in presentations.iter().zip(expected) {
+        assert!(matches!(field(p, "channels"), Value::Str(s) if s == labels), "{what}: channels of {labels}");
+        assert!(matches!(field(p, "samples decoded"), Value::Int(n) if *n == frames as i64), "{what}: sample count");
+        assert!(matches!(field(p, "lossless checks"), Value::Str(s) if *s == all_passed), "{what}: checks of {labels}");
+    }
 
-    assert!(matches!(field(p, "samples decoded"), Value::Int(n) if *n == frames as i64), "{what}: sample count");
+    // The widest presentation is the input, bit for bit.
+    let p = presentations.last().unwrap();
     let mut md5 = Md5::new();
     for &s in samples {
         md5.update(&(s << (24 - bits)).to_le_bytes()[..3]);
@@ -139,19 +153,30 @@ fn judge(what: &str, stream: &[u8], samples: &[i32], channels: usize, bits: u8) 
         matches!(field(p, "pcm md5 (s24le, interleaved)"), Value::Str(m) if *m == md5.hex()),
         "{what}: PCM differs"
     );
-
-    // Every restart interval but the last is closed by a restart header that
-    // carries its check word.
-    let intervals = units.div_ceil(128);
-    let want = format!("{0} of {0} passed", intervals - 1);
-    assert!(matches!(field(p, "lossless checks"), Value::Str(s) if *s == want), "{what}: lossless checks");
 }
 
 fn run(layout: Layout, rate: u32, bits: u8, kind: Signal, frames: usize) {
-    let what = format!("{layout:?} {rate} Hz {bits}-bit {kind:?} {frames} frames");
-    let samples = signal(kind, frames, layout.channels(), bits, frames as u64 * 31 + u64::from(rate));
+    run_at_level(layout, rate, bits, bits, kind, frames);
+}
+
+/// Like `run`, with a signal that only uses the low `level` bits of the
+/// `bits`-bit word.
+fn run_at_level(layout: Layout, rate: u32, bits: u8, level: u8, kind: Signal, frames: usize) {
+    let what = format!("{layout:?} {rate} Hz {bits}-bit {kind:?} at {level} bits, {frames} frames");
+    let samples = signal(kind, frames, layout.channels(), level, frames as u64 * 31 + u64::from(rate));
     let stream = encode(layout, rate, bits, &samples);
     judge(&what, &stream, &samples, layout.channels(), bits);
+}
+
+/// 5.1 above 96 kHz. Until the encoder schedules access units through the
+/// decoder's buffer (step 6 of the plan), every access unit has to stay below
+/// 18 Mbit/s on its own, and at these rates that leaves six channels under 16
+/// bits per sample, headers included. Six channels of noise pass that at any
+/// level, and the first access unit of a restart interval passes it with
+/// most loud audio. The encoder refuses such a stream; these tests use quiet
+/// tones there.
+fn tight(layout: Layout, rate: u32) -> bool {
+    layout == Layout::Surround51 && rate > 96_000
 }
 
 #[test]
@@ -164,16 +189,37 @@ fn every_rate_layout_and_bit_depth() {
             }
         }
     }
+    for rate in RATES {
+        for bits in [16, 20, 24] {
+            if tight(Layout::Surround51, rate) {
+                run_at_level(Layout::Surround51, rate, bits, 16, Signal::Tones, rate as usize / 2 + 11);
+            } else {
+                run(Layout::Surround51, rate, bits, Signal::Noise, rate as usize / 2 + 11);
+            }
+        }
+    }
+}
+
+#[test]
+fn audio_that_cannot_fit_18_mbit_is_refused() {
+    let samples = signal(Signal::Noise, 4000, 6, 24, 5);
+    let mut enc = Encoder::new(Config::new(Layout::Surround51, 192_000, 24), Cursor::new(Vec::new())).unwrap();
+    enc.write(&samples).unwrap();
+    assert!(matches!(enc.finish(), Err(thdenc::Error::DataRateTooHigh { access_unit: 0 })));
 }
 
 #[test]
 fn awkward_lengths() {
-    for layout in [Layout::Mono, Layout::Stereo] {
+    for layout in [Layout::Mono, Layout::Stereo, Layout::Surround51] {
         for rate in [44_100, 48_000, 96_000, 192_000] {
             let au = 40 << [44_100, 96_000, 192_000].iter().filter(|&&r| rate >= r).count().saturating_sub(1);
             let interval = 128 * au;
             for frames in [1, 2, au - 1, au, au + 1, interval - 1, interval, interval + 1, interval + au, 5127] {
-                run(layout, rate, 24, Signal::Noise, frames);
+                if tight(layout, rate) {
+                    run_at_level(layout, rate, 24, 16, Signal::Tones, frames);
+                } else {
+                    run(layout, rate, 24, Signal::Noise, frames);
+                }
             }
         }
     }
@@ -181,7 +227,9 @@ fn awkward_lengths() {
 
 #[test]
 fn stress_signals() {
-    for layout in [Layout::Mono, Layout::Stereo] {
+    // In 5.1, `Extremes` puts L, C and Ls at the same extreme at once: the
+    // downmix reaches 2.41 times full scale, the most a fold has to hold.
+    for layout in [Layout::Mono, Layout::Stereo, Layout::Surround51] {
         for kind in [Signal::Extremes, Signal::Silence, Signal::Burst] {
             for bits in [16, 24] {
                 run(layout, 48_000, bits, kind, 48_000 + 17);
@@ -192,10 +240,13 @@ fn stress_signals() {
 
 #[test]
 fn predictable_signals_are_compressed_and_come_back() {
-    for layout in [Layout::Mono, Layout::Stereo] {
+    for layout in [Layout::Mono, Layout::Stereo, Layout::Surround51] {
         for rate in [44_100, 48_000, 96_000, 192_000] {
             for bits in [16, 20, 24] {
                 for kind in [Signal::Tones, Signal::Music] {
+                    if tight(layout, rate) && bits > 16 {
+                        continue;
+                    }
                     let frames = rate as usize / 2 + 7;
                     let what = format!("{layout:?} {rate} Hz {bits}-bit {kind:?}");
                     let samples = signal(kind, frames, layout.channels(), bits, u64::from(rate) + u64::from(bits));
@@ -221,33 +272,50 @@ fn predictable_signals_are_compressed_and_come_back() {
 fn every_restart_interval_stands_alone() {
     // A decoder may start at any restart header. Cut the first interval off
     // a stream and what is left must still decode to the rest of the input
-    // with every check passing: no filter state crosses a restart, and the
-    // limits in each restart header cover its own interval.
+    // with every check passing: no filter state crosses a restart, the
+    // limits in each restart header cover its own interval, and each
+    // interval brings its own matrices, shifts and steps. The 16-bit case
+    // makes the 5.1 fold use an output shift in loud intervals only.
     let (rate, au) = (48_000u32, 40usize);
-    let samples = signal(Signal::Music, 128 * au * 5 + 13, 2, 24, 7);
-    let stream = encode(Layout::Stereo, rate, 24, &samples);
-    let mut pos = 0;
-    let mut starts = Vec::new();
-    while pos < stream.len() {
-        if stream[pos + 4..pos + 8] == [0xF8, 0x72, 0x6F, 0xBA] {
-            starts.push(pos);
+    for (layout, bits) in [(Layout::Stereo, 24), (Layout::Surround51, 24), (Layout::Surround51, 16)] {
+        let channels = layout.channels();
+        let mut samples = signal(Signal::Music, 128 * au * 5 + 13, channels, bits, 7);
+        // Make the third interval loud in every channel at once.
+        let full = (1 << (bits - 1)) - 1;
+        for s in &mut samples[2 * 128 * au * channels..3 * 128 * au * channels] {
+            *s = (*s * 3).clamp(-full, full);
         }
-        pos += (usize::from(stream[pos] & 0xF) << 8 | usize::from(stream[pos + 1])) * 2;
-    }
-    assert_eq!(starts.len(), 6);
-    for (k, &start) in starts.iter().enumerate().skip(1) {
-        let report = check(&stream[start..], &Options::default());
-        assert_eq!(report.count_severity(Severity::Error), 0, "from interval {k}\n{}", report.to_text("cut"));
-        let decoded = report.facts.iter().find(|(key, _)| key.starts_with("Decoded presentations")).expect("decoded");
-        let Value::List(presentations) = &decoded.1 else { panic!("not a list") };
-        let mut md5 = Md5::new();
-        for &s in &samples[k * 128 * au * 2..] {
-            md5.update(&s.to_le_bytes()[..3]);
+        let stream = encode(layout, rate, bits, &samples);
+        let mut pos = 0;
+        let mut starts = Vec::new();
+        while pos < stream.len() {
+            if stream[pos + 4..pos + 8] == [0xF8, 0x72, 0x6F, 0xBA] {
+                starts.push(pos);
+            }
+            pos += (usize::from(stream[pos] & 0xF) << 8 | usize::from(stream[pos + 1])) * 2;
         }
-        assert!(
-            matches!(field(&presentations[0], "pcm md5 (s24le, interleaved)"), Value::Str(m) if *m == md5.hex()),
-            "from interval {k}: PCM differs"
-        );
+        assert_eq!(starts.len(), 6);
+        for (k, &start) in starts.iter().enumerate().skip(1) {
+            let what = format!("{layout:?} {bits}-bit from interval {k}");
+            let report = check(&stream[start..], &Options::default());
+            assert_eq!(report.count_severity(Severity::Error), 0, "{what}\n{}", report.to_text("cut"));
+            let decoded =
+                report.facts.iter().find(|(key, _)| key.starts_with("Decoded presentations")).expect("decoded");
+            let Value::List(presentations) = &decoded.1 else { panic!("not a list") };
+            let mut md5 = Md5::new();
+            for &s in &samples[k * 128 * au * channels..] {
+                md5.update(&(s << (24 - bits)).to_le_bytes()[..3]);
+            }
+            let widest = presentations.last().unwrap();
+            assert!(
+                matches!(field(widest, "pcm md5 (s24le, interleaved)"), Value::Str(m) if *m == md5.hex()),
+                "{what}: PCM differs"
+            );
+            let all_passed = format!("{0} of {0} passed", 5 - k);
+            for p in presentations {
+                assert!(matches!(field(p, "lossless checks"), Value::Str(s) if *s == all_passed), "{what}: checks");
+            }
+        }
     }
 }
 

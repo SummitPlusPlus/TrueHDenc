@@ -19,7 +19,9 @@ Usage: thdenc [OPTIONS] INPUT -o OUTPUT
 
 Encodes PCM to a raw Dolby TrueHD stream. INPUT is a WAV file (PCM or
 WAVE_FORMAT_EXTENSIBLE, RIFF or RF64), or raw PCM with --raw. Use - for stdin.
-Mono and stereo, 16 to 24 bits, 44.1 to 192 kHz; more layouts are on the way.
+Mono, stereo and 5.1 (L R C LFE Ls Rs), 16 to 24 bits, 44.1 to 192 kHz. A 5.1
+stream also carries a stereo downmix for 2-channel decoders. More layouts are
+on the way.
 
 Options:
   -o, --output PATH   Where to write the .thd stream
@@ -93,11 +95,16 @@ fn num(s: &str, name: &str) -> Result<u32, String> {
 fn layout_of(channels: u16, mask: u32) -> Result<Layout, String> {
     const FL_FR: u32 = 0x3;
     const FC: u32 = 0x4;
+    // FL FR FC LFE with the back pair, or with the side pair. Both are 5.1 and
+    // both put the surrounds last; TrueHD has one surround pair for either.
+    const FIVE_ONE_BACK: u32 = 0x3F;
+    const FIVE_ONE_SIDE: u32 = 0x60F;
     match (channels, mask) {
         (1, 0 | FC) => Ok(Layout::Mono),
         (2, 0 | FL_FR) => Ok(Layout::Stereo),
-        (1 | 2, _) => Err(format!("{channels} channels with channel mask {mask:#x} are not supported yet")),
-        _ => Err(format!("{channels} channels are not supported yet (mono and stereo only)")),
+        (6, 0 | FIVE_ONE_BACK | FIVE_ONE_SIDE) => Ok(Layout::Surround51),
+        (1 | 2 | 6, _) => Err(format!("{channels} channels with channel mask {mask:#x} are not supported yet")),
+        _ => Err(format!("{channels} channels are not supported yet (mono, stereo and 5.1 only)")),
     }
 }
 

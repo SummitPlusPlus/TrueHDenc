@@ -24,6 +24,14 @@ pub enum Layout {
     Mono,
     /// Left, right.
     Stereo,
+    /// 5.1: left, right, centre, LFE, left surround, right surround. This is
+    /// the order of a 5.1 WAVE file, with either the side or the back pair
+    /// as its surrounds.
+    ///
+    /// The stream also carries a stereo downmix for 2-channel decoders:
+    /// `Lo = 0.414 · (L + 0.707 · C + 0.707 · Ls)` and the same on the right,
+    /// without the LFE. A 6-channel decoder returns the input bit for bit.
+    Surround51,
 }
 
 impl Layout {
@@ -32,6 +40,7 @@ impl Layout {
         match self {
             Layout::Mono => 1,
             Layout::Stereo => 2,
+            Layout::Surround51 => 6,
         }
     }
 }
@@ -56,6 +65,8 @@ pub(crate) struct Format {
     pub assignment8: u32,
     /// `substream_info` (2018, Tables 14 and 15).
     pub substream_info: u32,
+    /// Substreams in every access unit.
+    pub substreams: usize,
     /// Highest `peak_data_rate` (units of 1/16 bit per sample) this stream
     /// may declare: the 15-bit field and the 18 Mbit/s limit.
     pub peak_limit: u32,
@@ -75,15 +86,24 @@ impl Format {
         if !(16..=24).contains(&bit_depth) {
             return Err(Error::UnsupportedBitDepth(bit_depth));
         }
-        // One substream carries the 2-channel presentation, and the 6ch and
-        // 8ch presentations are declared as copies of it (substream_info
-        // 0x14: bits 3-2 = 01, bits 6-4 = 001).
-        let (modifiers, assignment) = match layout {
+        let (modifiers, assignment, substream_info, substreams) = match layout {
+            // One substream carries the 2-channel presentation, and the 6ch
+            // and 8ch presentations are declared as copies of it
+            // (substream_info 0x14: bits 3-2 = 01, bits 6-4 = 001).
+            //
             // "Mono" for the 2ch presentation. Tables 5 and 8 give the 6ch and
             // 8ch modifiers a meaning only for exactly two channels (L/R), so
             // they stay 0 for a lone centre channel.
-            Layout::Mono => ([3, 0, 0], 0x02),
-            Layout::Stereo => ([0, 0, 0], 0x01),
+            Layout::Mono => ([3, 0, 0], 0x02, 0x14, 1),
+            Layout::Stereo => ([0, 0, 0], 0x01, 0x14, 1),
+            // Substream 0 is a stereo downmix ("Stereo", Table 4: it is not
+            // matrix-encoded surround), substreams 0 and 1 together the 6ch
+            // presentation, and the 8ch presentation is declared as a copy of
+            // that (0x3C: bits 3-2 = 11, bits 6-4 = 011). With surrounds
+            // present the other two modifiers are Tables 6 and 9, "not
+            // indicated". L/R, C, LFE and Ls/Rs: 0x0F in both assignments
+            // (Tables 7 and 10).
+            Layout::Surround51 => ([0, 0, 0], 0x0F, 0x3C, 2),
         };
         let peak_limit = (MAX_BITS_PER_SECOND * 16 / u64::from(sample_rate)).min(0x7FFF) as u32;
         Ok(Format {
@@ -96,7 +116,8 @@ impl Format {
             modifiers,
             assignment6: assignment,
             assignment8: assignment,
-            substream_info: 0x14,
+            substream_info,
+            substreams,
             peak_limit,
         })
     }
@@ -131,6 +152,14 @@ mod tests {
         assert!(matches!(Format::new(Layout::Mono, 48_000, 32), Err(Error::UnsupportedBitDepth(32))));
         assert_eq!(Format::new(Layout::Mono, 48_000, 16).unwrap().input_shift, 8);
         assert_eq!(Format::new(Layout::Mono, 48_000, 20).unwrap().input_shift, 4);
+    }
+
+    #[test]
+    fn five_one_is_two_substreams_with_the_six_channel_assignment() {
+        let f = Format::new(Layout::Surround51, 48_000, 24).unwrap();
+        assert_eq!((f.channels, f.substreams, f.substream_info), (6, 2, 0x3C));
+        assert_eq!((f.modifiers, f.assignment6, f.assignment8), ([0, 0, 0], 0x0F, 0x0F));
+        assert_eq!(Format::new(Layout::Stereo, 48_000, 24).unwrap().substreams, 1);
     }
 
     #[test]

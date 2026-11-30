@@ -16,7 +16,13 @@
 //!   the rest with the first filter; every other unit is one block;
 //! * the quantiser step of a channel removes the low bits that are zero in
 //!   every sample of the interval;
-//! * a parameter is sent only when it changes.
+//! * a parameter is sent only when it changes;
+//! * matrices, output shift and quantiser steps are stated once, in the
+//!   block after the restart header.
+//!
+//! One call codes the channels of one substream. What the substream's
+//! matrices are and which bits they bypass is decided before
+//! (`fold.rs`) and passed in as a [`Presentation`].
 //!
 //! Every choice is made by counting bits: a filter is taken when coding the
 //! stretch ahead with it, header included, takes fewer bits than staying with
@@ -24,13 +30,16 @@
 //! cheapest for that block, resent only when that pays for the header.
 
 use crate::bits::BitWriter;
-use crate::block::{self, FilterChange, IirState};
+use crate::block::{self, FilterChange, IirState, RestartParams};
 use crate::entropy::{self, Coding, MAX_HUFF_LSBS};
+use crate::matrix::{Matrix, Syntax};
 use crate::predict::{self, Filter, State, MAX_IIR};
 
 /// Samples in the block after a restart header: the format's default block
 /// size, which Dolby's encoder never changes there.
 const RESTART_BLOCK: usize = 8;
+/// The shortest block (Dolby 2018, §2.4).
+const MIN_BLOCK: usize = 8;
 /// A new filter is considered every this many access units, and designed on
 /// and judged over the `WINDOW_UNITS` that follow. Sizes on real audio are
 /// nearly flat from 2 to 32 units and from 8 to 64
@@ -51,7 +60,34 @@ pub(crate) struct Tuning {
     pub iir: bool,
 }
 
-/// One coded restart interval.
+/// What a substream carries besides its own channels: how a decoder that
+/// stops at this substream turns the stored channels into its presentation.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Presentation<'a> {
+    /// The substream's primitive matrices and the syntax its sync word
+    /// selects.
+    pub matrices: &'a [Matrix],
+    pub syntax: Syntax,
+    /// `max_matrix_chan + 1`: the channels of the presentation.
+    pub matrix_channels: usize,
+    /// `output_shift` of every channel of the presentation.
+    pub output_shift: u32,
+    /// Quantiser steps of the matrix channels that lower substreams store.
+    /// For those the step only says which low bits a matrix result is
+    /// cleared of.
+    pub steps_below: &'a [u32],
+    /// The quantiser step of this substream's own channels, when the
+    /// matrices write to them and the step is therefore part of the
+    /// presentation (`fold.rs`). Every sample must end in that many zero
+    /// bits. `None`: each channel gets the low bits its samples leave
+    /// unused.
+    pub own_step: Option<u32>,
+    /// Per sample period, the bypassed LSBs of the matrices that have one,
+    /// the first matrix in the highest bit.
+    pub bypass: &'a [u8],
+}
+
+/// One coded restart interval of one substream.
 pub(crate) struct Interval {
     /// Per access unit, the bits of its substream segment from the first
     /// block on. For the first unit they follow the restart header, for the
@@ -59,8 +95,6 @@ pub(crate) struct Interval {
     pub segments: Vec<BitWriter>,
     /// Largest `huff_lsbs` any block of the interval uses.
     pub max_lsbs: u32,
-    /// Bits of the largest sample, sign included.
-    pub max_bits: u32,
 }
 
 struct Channel {
@@ -78,20 +112,39 @@ struct Channel {
     units: Vec<i32>,
 }
 
-/// Code `samples` (interleaved, whole access units of `spa` sample periods,
-/// 24-bit values) as one restart interval.
-pub(crate) fn encode_interval(samples: &[i32], channels: usize, spa: usize, tuning: Tuning) -> Interval {
+/// Code `samples` (the substream's own channels, interleaved, whole access
+/// units of `spa` sample periods, 24-bit values) as one restart interval.
+/// The last `padding` sample periods are the zeros that complete the last
+/// access unit of the stream.
+pub(crate) fn encode_interval(
+    samples: &[i32],
+    channels: usize,
+    spa: usize,
+    tuning: Tuning,
+    presentation: &Presentation,
+    padding: usize,
+) -> Interval {
     let len = samples.len() / channels;
-    debug_assert!(len > 0 && len % spa == 0 && samples.len() % channels == 0);
+    debug_assert!(len > 0 && len % spa == 0 && samples.len() % channels == 0 && padding < spa);
+    // Where the last unit is cut in two: audio, then padding. Audio that
+    // stops dead is a step no filter predicts, and one block would pay for
+    // it in every sample. The second block has no filter and, as zeros, no
+    // bits. A block has at least 8 samples (Dolby 2018, §2.4), so the cut
+    // keeps that distance from both ends of the unit. Not in a unit with a
+    // restart header: it has two blocks already, and substreams under 0x31EB
+    // may have no more.
+    let cut = (padding > 0 && len > spa).then(|| (len - padding).clamp(len - spa + MIN_BLOCK, len - MIN_BLOCK));
+    let bypass_bits = presentation.matrices.iter().filter(|m| m.bypass).count() as u32;
+    debug_assert!(presentation.bypass.len() == if bypass_bits == 0 { 0 } else { len });
 
-    let mut magnitude = 0u32;
     let mut chans: Vec<Channel> = (0..channels)
         .map(|c| {
             let x: Vec<i32> = samples.iter().skip(c).step_by(channels).copied().collect();
             let all = x.iter().fold(0, |a, &s| a | s);
-            magnitude |= x.iter().fold(0, |a, &s| a | (s ^ (s >> 31)) as u32);
             // A silent channel has no low bits to tell: step 0.
-            let q = if all == 0 { 0 } else { all.trailing_zeros().min(MAX_QUANT_STEP) };
+            let unused = if all == 0 { 0 } else { all.trailing_zeros().min(MAX_QUANT_STEP) };
+            debug_assert!(presentation.own_step.is_none_or(|q| all == 0 || q <= unused));
+            let q = presentation.own_step.unwrap_or(unused);
             let real = x.iter().map(|&s| f64::from(s >> q)).collect();
             Channel {
                 x,
@@ -105,6 +158,14 @@ pub(crate) fn encode_interval(samples: &[i32], channels: usize, spa: usize, tuni
         })
         .collect();
     let steps: Vec<u32> = chans.iter().map(|c| c.q).collect();
+    let all_steps: Vec<u32> = presentation.steps_below.iter().chain(&steps).copied().collect();
+    let restart_params = RestartParams {
+        matrices: presentation.matrices,
+        syntax: presentation.syntax,
+        matrix_channels: presentation.matrix_channels,
+        output_shift: presentation.output_shift,
+        quant_steps: &all_steps,
+    };
 
     let mut segments: Vec<BitWriter> = Vec::with_capacity(len / spa);
     let mut w = BitWriter::with_capacity(spa * channels * 2);
@@ -114,19 +175,33 @@ pub(crate) fn encode_interval(samples: &[i32], channels: usize, spa: usize, tuni
     let mut plans: Vec<Plan> = Vec::with_capacity(channels);
 
     let (mut from, mut index) = (0, 0usize);
+    // The block size a decoder holds: 8 after a restart header.
+    let mut held_size = RESTART_BLOCK;
     while from < len {
-        // Blocks: 8 samples, the rest of the first unit, then whole units.
-        let to = if index == 0 { RESTART_BLOCK } else { (from / spa + 1) * spa };
+        // Blocks: 8 samples, the rest of the first unit, then whole units,
+        // and the last unit of the stream in two when it is padded.
+        let unit_end = (from / spa + 1) * spa;
+        let to = match cut {
+            _ if index == 0 => RESTART_BLOCK,
+            Some(cut) if from < cut && cut < unit_end => cut,
+            _ => unit_end,
+        };
         let unit = from / spa;
         let restart = index == 0;
-        // The decoder's block size is 8 after a restart header; the second
-        // and third block each have a length of their own.
-        let block_size = (index == 1 || index == 2).then_some(to - from);
+        let padding_block = cut == Some(from);
+        // A block that is not as long as the one before says so.
+        let block_size = (!restart && to - from != held_size).then_some(to - from);
+        held_size = to - from;
 
         // Filters.
         for (ch, change) in chans.iter_mut().zip(changes.iter_mut()) {
             *change = None;
-            if !restart && (index == 1 || unit % REDESIGN_UNITS == 0) {
+            if padding_block {
+                if !ch.filter.is_none() {
+                    let with_iir = ch.filter.iir_order > 0;
+                    *change = Some(FilterChange { filter: Filter::NONE, with_iir, iir_state: None });
+                }
+            } else if !restart && (index == 1 || (unit % REDESIGN_UNITS == 0 && from % spa == 0)) {
                 *change = choose_filter(ch, from, to, len, spa, tuning, &mut scratch);
             }
             let before = ch.state;
@@ -181,8 +256,7 @@ pub(crate) fn encode_interval(samples: &[i32], channels: usize, spa: usize, tuni
             if !restart {
                 w.put_bit(false); // restart_header_exists
             }
-            let quant = (restart && steps.iter().any(|&q| q != 0)).then_some(&steps[..]);
-            block::write_header_start(&mut w, block_size, quant);
+            block::write_header_start(&mut w, block_size, restart.then_some(&restart_params));
             for ((ch, change), plan) in chans.iter_mut().zip(&changes).zip(&plans) {
                 // Dolby's encoder states every channel after a restart header.
                 let send = restart || change.is_some() || plan.keep.is_none_or(|k| plan.with_params < k);
@@ -194,6 +268,9 @@ pub(crate) fn encode_interval(samples: &[i32], channels: usize, spa: usize, tuni
             }
         }
         for i in 0..to - from {
+            if bypass_bits > 0 {
+                w.put(bypass_bits, u32::from(presentation.bypass[from + i]));
+            }
             for ch in &chans {
                 ch.coding.write(&mut w, ch.units[i]);
             }
@@ -209,10 +286,7 @@ pub(crate) fn encode_interval(samples: &[i32], channels: usize, spa: usize, tuni
         index += 1;
     }
 
-    // max_bits as Dolby's encoder counts it: the bits of the largest sample
-    // of the interval with its sign.
-    let max_bits = (32 - magnitude.leading_zeros() + 1).min(24);
-    Interval { segments, max_lsbs, max_bits }
+    Interval { segments, max_lsbs }
 }
 
 /// What a block costs one channel.
@@ -340,6 +414,11 @@ mod tests {
         interval.segments.iter().map(BitWriter::bit_len).sum()
     }
 
+    fn encode(samples: &[i32], channels: usize, spa: usize, iir: bool) -> Interval {
+        let plain = Presentation { matrix_channels: channels, ..Presentation::default() };
+        encode_interval(samples, channels, spa, Tuning { iir }, &plain, 0)
+    }
+
     fn music(frames: usize, channels: usize, shift: u32) -> Vec<i32> {
         (0..frames * channels)
             .map(|i| {
@@ -354,10 +433,8 @@ mod tests {
     #[test]
     fn limits_cover_the_interval() {
         let x = music(40 * 128, 2, 0);
-        let i = encode_interval(&x, 2, 40, Tuning { iir: true });
+        let i = encode(&x, 2, 40, true);
         assert_eq!(i.segments.len(), 128);
-        // 340,512 at most: 20 bits with the sign.
-        assert_eq!(i.max_bits, 20);
         assert!(i.max_lsbs >= 10 && i.max_lsbs <= 20, "{}", i.max_lsbs);
         // Far below the 24 bits per sample of plain coding.
         assert!(bits_of(&i) < 40 * 128 * 2 * 13, "{}", bits_of(&i));
@@ -365,19 +442,44 @@ mod tests {
 
     #[test]
     fn unused_low_bits_cost_nothing() {
-        let wide = encode_interval(&music(40 * 16, 2, 0), 2, 40, Tuning { iir: false });
+        let wide = encode(&music(40 * 16, 2, 0), 2, 40, false);
         let x: Vec<i32> = music(40 * 16, 2, 0).iter().map(|&s| s << 4).collect();
-        let shifted = encode_interval(&x, 2, 40, Tuning { iir: false });
+        let shifted = encode(&x, 2, 40, false);
         // The same residuals, and 4 bits per channel for the quantiser steps.
         assert_eq!(bits_of(&shifted), bits_of(&wide) + 8);
         assert_eq!(shifted.max_lsbs, wide.max_lsbs + 4);
-        assert_eq!(shifted.max_bits, wide.max_bits + 4);
+    }
+
+    #[test]
+    fn padding_after_loud_audio_costs_next_to_nothing() {
+        // A loud tone close to half the sample rate that stops dead where
+        // the padding begins: the hardest ending there is.
+        let (spa, units, padding) = (160usize, 4usize, 80usize);
+        let frames = spa * units;
+        let mut x: Vec<i32> = (0..frames * 2).map(|i| (7_000_000.0 * ((i / 2) as f64 * 3.0).sin()) as i32).collect();
+        x[(frames - padding) * 2..].fill(0);
+        let plain = Presentation { matrix_channels: 2, ..Presentation::default() };
+        let whole = encode_interval(&x, 2, spa, Tuning { iir: true }, &plain, 0);
+        let cut = encode_interval(&x, 2, spa, Tuning { iir: true }, &plain, padding);
+        let (last_whole, last_cut) = (whole.segments[units - 1].bit_len(), cut.segments[units - 1].bit_len());
+        // One block pays for the step in all 160 samples; two blocks code
+        // the audio like the unit before and the zeros in no bits at all.
+        assert!(last_cut * 2 < last_whole, "{last_cut} against {last_whole}");
+        assert!(last_cut < cut.segments[units - 2].bit_len(), "{last_cut}");
+        // The other units do not change.
+        for u in 0..units - 1 {
+            assert_eq!(whole.segments[u].bit_len(), cut.segments[u].bit_len());
+        }
+        // A block is never shorter than 8 samples: with 3 samples of padding
+        // the second block takes 5 of audio with it.
+        let short = encode_interval(&x, 2, spa, Tuning { iir: true }, &plain, 3);
+        assert_eq!(short.segments.len(), units);
     }
 
     #[test]
     fn silence_is_a_handful_of_bits() {
-        let i = encode_interval(&vec![0; 80 * 3 * 2], 2, 80, Tuning { iir: true });
-        assert_eq!((i.max_lsbs, i.max_bits), (0, 1));
+        let i = encode(&vec![0; 80 * 3 * 2], 2, 80, true);
+        assert_eq!(i.max_lsbs, 0);
         // Restart block header and data, second block header, one flag for
         // each of the other units.
         assert!(bits_of(&i) < 80, "{}", bits_of(&i));
@@ -392,8 +494,30 @@ mod tests {
                 (seed >> 40) as i32 - (1 << 23)
             })
             .collect();
-        let i = encode_interval(&x, 1, 40, Tuning { iir: true });
-        assert_eq!((i.max_lsbs, i.max_bits), (24, 24));
+        let i = encode(&x, 1, 40, true);
+        assert_eq!(i.max_lsbs, 24);
         assert!(bits_of(&i) <= 40 * 9 * 24 + 100, "{}", bits_of(&i));
+    }
+
+    #[test]
+    fn a_presentation_adds_its_matrices_and_bypassed_bits() {
+        use crate::matrix::UNITY;
+        let x = music(40 * 4, 2, 0);
+        let plain = encode(&x, 2, 40, false);
+        let matrices = [Matrix::new(0, &[(0, -2 * UNITY), (2, -11_584)], true), Matrix::new(1, &[(1, -UNITY)], false)];
+        let bypass: Vec<u8> = (0..160).map(|i| u8::from(i % 3 == 0)).collect();
+        let presentation = Presentation {
+            matrices: &matrices,
+            syntax: Syntax::B,
+            matrix_channels: 4,
+            output_shift: 1,
+            steps_below: &[0, 3],
+            own_step: None,
+            bypass: &bypass,
+        };
+        let with = encode_interval(&x, 2, 40, Tuning { iir: false }, &presentation, 0);
+        // The matrix list, four shifts, four steps, and one bit per sample.
+        let list = 4 + (4 + 4 + 1 + 4 + 2 * 10 + 4) + (4 + 4 + 1 + 4 + 2 + 4);
+        assert_eq!(bits_of(&with), bits_of(&plain) + list + 4 * 4 + 4 * 4 + 160);
     }
 }
