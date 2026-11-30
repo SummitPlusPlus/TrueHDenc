@@ -32,11 +32,12 @@ The project's open work. Tick an item off in the same PR that finishes it.
       Extending hz-mlp, patching FFmpeg and FLAC only were dropped (FLAC for 7.1 stays the
       fallback if a checker-clean stream still fails on the Arc).
 - [ ] Build the encoder `thdenc` as laid out in `docs/ENCODER-PLAN.md` (steps 0 to 9, each
-      with its gate, grouped into phases A to D). Chris releases one phase at a time;
-      phase A (steps 0-2) released 2026-11-30. Step 0 (test bench, skeleton, CI) done.
-      Step 1 (bitstream core: mono and stereo, stored without compression, every check
-      word, library interface) done; findings in `docs/research/step1-bitstream-core.md`.
-      Each step's thread fills in the step log at the end of that file.
+      with its gate, grouped into phases A to D). Chris releases one phase at a time:
+      phase A (steps 0 to 2) released 2026-11-30, phases B to D not yet. Step 0 (test
+      bench, skeleton, CI) done. Step 1 (bitstream core: mono and stereo, stored without
+      compression, every check word, library interface) done; findings in
+      `docs/research/step1-bitstream-core.md`. Each step's thread fills in the step log
+      at the end of that file.
 - [x] Arc test runner `tools/arc-monitor/` (bundled mpv, logs Sonos `HTAudioIn`): worked on
       the HTPC 2026-11-30. Next kits need a video that matches the audio.
 
