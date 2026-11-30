@@ -8,9 +8,11 @@ The project's open work. Tick an item off in the same PR that finishes it.
       https://claude.ai/artifact/Ha4uhBH2R5dCT14fQNoCQW
       (UI text and its sources: `/mnt/project-files/mockup/text-pass.md` in the project files).
       Approved by Chris on 2026-11-30.
-- [ ] Decide the UI toolkit: Slint or egui. Slint matches the mockup's Windows look
-      out of the box but needs a workaround for files dropped from Explorer; egui
-      handles drops natively but needs more custom styling.
+- [x] Decide the UI toolkit: **Slint** (Chris, 2026-11-30, no test app first).
+- [ ] With Slint, accept files dropped from Explorer through the `unstable-winit-030`
+      feature and `WinitWindowAccessor::on_winit_window_event` (winit's dropped and
+      hovered file events). Slint doesn't expose these itself yet, so prove this early
+      in the app build. Show "About Slint" in the About dialog (royalty-free license).
 
 ## Encoder (part 1)
 
