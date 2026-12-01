@@ -18,7 +18,7 @@
 # hash against a second download, then pin it.
 set -euo pipefail
 VERSION=102.0
-SHA256=
+SHA256=cd63c42caee3d9e5b631e029657b3bd322beba77e150cecbfc9ae4923638b049
 
 OUT="${1:?usage: $0 OUT-DIR}"
 BASE=https://mkvtoolnix.download/windows/releases
@@ -45,8 +45,8 @@ mkdir -p "$tmp/x" "$OUT"
 7z x -y -o"$tmp/x" "$tmp/$ARCHIVE" > /dev/null
 dir=$(dirname "$(find "$tmp/x" -iname mkvmerge.exe | head -1)")
 cp "$dir/mkvmerge.exe" "$OUT/"
-licence=$(find "$dir" -maxdepth 1 -iname 'COPYING*' | head -1)
-[ -n "$licence" ] || { echo "no COPYING file next to mkvmerge.exe in $ARCHIVE" >&2; exit 1; }
+licence=$(find "$tmp/x" -iname COPYING.txt | head -1)
+[ -n "$licence" ] || { echo "no COPYING.txt in $ARCHIVE" >&2; exit 1; }
 cp "$licence" "$OUT/COPYING-mkvmerge.txt"
 {
   echo "mkvmerge for DTS2TrueHD"
