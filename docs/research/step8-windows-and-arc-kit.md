@@ -85,7 +85,46 @@ The step 4 check (`arc-check-step4/`) is not needed any more: clips 2, 5 and
 7 here are its clips 2, 3 and 4 from the current encoder (Dolby timing in
 place of the placeholder), and clip 3 covers its 5.1 film clip's layout.
 
-## 4. Carried into step 9
+## 4. Arc test 3: result (step 9, Chris, 2026-12-01 17:52 to 18:11 CET)
+
+Every clip played. What the soundbar reported (UPnP `HTAudioIn`, every 0.5 s;
+log and CSV in `docs/research/arc-test-3/results-2026-12-01/`) and what the
+Sonos app showed:
+
+| # | Clip | Sound | Soundbar reports | Sonos app |
+|---|---|---|---|---|
+| 1 | Dolby 7.1 control | plays | 0x0710003C Dolby TrueHD 7.1 | Dolby TrueHD 7.1 |
+| 2 | our 7.1 speakers | plays | 0x0710003C Dolby TrueHD 7.1 | Dolby TrueHD 7.1 |
+| 3 | our 5.1 speakers | plays | 0x0510003C Dolby TrueHD 5.1 | Dolby TrueHD 5.1 |
+| 4 | our 6.1 speakers | plays | 0x0610003C (not in SoCo's table: layout 6.1, TrueHD) | Dolby TrueHD 6.1 |
+| 5 | our 7.1 film, 72 ms | plays | Dolby TrueHD 7.1 | Dolby TrueHD 7.1 |
+| 6 | the same, 18 ms | plays | Dolby TrueHD 7.1 | Dolby TrueHD 7.1 |
+| 7 | loud film, 74 ms | plays | Dolby TrueHD 7.1 | Dolby TrueHD 7.1 |
+| 8 | ten minutes | plays | Dolby TrueHD 7.1 for 1,172 samples in a row (the whole clip), no "No audio" in between | Dolby TrueHD 7.1 |
+
+What it settles:
+
+- **Our 7.1 plays on the Arc Ultra as Dolby TrueHD 7.1**, the goal of part 1.
+  TrueHD 7.1 and 5.1 from `thdenc` are ✅ in `docs/CONVERSIONS.md`.
+- **6.1 with the back centre in the third substream** is shown as Dolby
+  TrueHD 6.1. A new code for the runner's table: 101711932 (0x0610003C).
+- **75 ms of decoder delay is fine**: clips 5, 7 and 8 hold units up to 72 to
+  74.5 ms and play like clip 6 (18 ms). The default stays at 75 ms.
+- **Bypassed LSBs and output shifts** (clip 7) play.
+- **Every channel comes out of the right speaker** in 7.1, 5.1 and 6.1 (clips 2 to 4; Chris, 2026-12-01: "2 to 4 they match").
+
+One kit flaw: the three DD+ Atmos excerpts in clip 8 (04:42 to 07:42) are
+not film audio. As FFmpeg decodes them, each is 12 s of silence and then
+steady full-band noise on the front left only, with short bursts 7 to 9 dB
+above it (131 in excerpt B); the other channels stay below −95 dBFS. They
+come from a calibration part of the 2016 Dolby Atmos demo disc. Chris heard
+exactly that ("white noise only from the front ... some corruption sounds").
+Our stream decodes to these samples bit for bit, so it is the source, not
+the encoder. Whether FFmpeg decodes those JOC streams correctly cannot be
+checked without a Dolby decoder. `tests/reference/README.md` now says so;
+later kits should not use them as listening material.
+
+## 5. Carried on
 
 - Chris plays the kit (about 25 minutes with the ten-minute clip) and sends
   back the runner's `arc-test-3-results-<time>.zip`. The step 8 thread, or a

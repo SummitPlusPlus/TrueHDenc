@@ -67,13 +67,18 @@ The project's open work. Tick an item off in the same PR that finishes it.
       up to 74.5 ms.
 - [x] Arc kit (step 8): add a 6.1 clip (Arc test 3, clip 4: speaker test with the back
       centre in the third substream).
-- [ ] **Arc test 3 (Chris, about 25 minutes)**: the kit is in the project files under
+- [x] **Arc test 3 (Chris, 2026-12-01)**: every clip played; 7.1, 5.1 and 6.1 shown as
+      Dolby TrueHD 7.1 / 5.1 / 6.1, ten minutes without a gap, 75 ms delay fine
+      (`docs/research/step8-windows-and-arc-kit.md` §4). The kit is in the project files under
       `arc-test-3/arc-test-3-kit.zip`, the result sheet in
       `docs/research/arc-test-3/RESULT-SHEET.md`. It replaces the early check after step 4.
       Then step 9 evaluates it: 7.1 to ✅ in `docs/CONVERSIONS.md`, or one difference per
       clip as in test 2.
-- [ ] Publish the first Windows release: push a tag `thdenc-v0.1.0` (CI attaches the zip),
-      once Arc test 3 has passed. Until then every CI run keeps the zip as an artifact.
+- [x] Publish the first Windows release: tag `thdenc-v0.1.0` after Arc test 3 passed
+      (CI attaches the zip).
+- [ ] Next Arc kits: don't use the three DD+ Atmos JOC16 1280k excerpts as listening
+      material: as FFmpeg decodes them they are front-left calibration noise
+      (`docs/research/step8-windows-and-arc-kit.md` §4).
 - [ ] App: get the layout from ffprobe's channel mask with `Layout::from_channel_mask`;
       have FFmpeg map hexagonal and 6.1(back) sources to the side-pair order; offer FLAC
       for `UnsupportedChannelMask` (wides, front-centre pairs, heights).

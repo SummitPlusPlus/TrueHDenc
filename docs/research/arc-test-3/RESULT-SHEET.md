@@ -24,14 +24,16 @@ For every clip, note:
 
 | # | File | What it is | Sound | Sonos app | Speakers / dropouts |
 |---|---|---|---|---|---|
-| 1 | arc3_1_Dolby71_control.mkv | Dolby's own TrueHD 7.1, untouched (control) | | | |
-| 2 | arc3_2_thdenc71_speakers.mkv | Our TrueHD 7.1, speaker test | | | |
-| 3 | arc3_3_thdenc51_speakers.mkv | Our TrueHD 5.1, speaker test | | | |
-| 4 | arc3_4_thdenc61_speakers.mkv | Our TrueHD 6.1, speaker test (rear center, as from DTS-ES) | | | |
-| 5 | arc3_5_thdenc71_film.mkv | Our TrueHD 7.1, film excerpt from DTS-HD MA 7.1 | | | |
-| 6 | arc3_6_thdenc71_film_18ms.mkv | Clip 5 with Dolby-like timing (18 ms buffer) | | | |
-| 7 | arc3_7_thdenc71_film_loud.mkv | Clip 5, 9 dB louder | | | |
-| 8 | arc3_8_thdenc71_long_10min.mkv | Our TrueHD 7.1, ten minutes from every 7.1 source | | | |
+| 1 | arc3_1_Dolby71_control.mkv | Dolby's own TrueHD 7.1, untouched (control) | plays | Dolby TrueHD 7.1 | |
+| 2 | arc3_2_thdenc71_speakers.mkv | Our TrueHD 7.1, speaker test | plays | Dolby TrueHD 7.1 | every speaker matches the picture |
+| 3 | arc3_3_thdenc51_speakers.mkv | Our TrueHD 5.1, speaker test | plays | Dolby TrueHD 5.1 | every speaker matches the picture |
+| 4 | arc3_4_thdenc61_speakers.mkv | Our TrueHD 6.1, speaker test (rear center, as from DTS-ES) | plays | Dolby TrueHD 6.1 | every speaker matches the picture |
+| 5 | arc3_5_thdenc71_film.mkv | Our TrueHD 7.1, film excerpt from DTS-HD MA 7.1 | plays | Dolby TrueHD 7.1 | |
+| 6 | arc3_6_thdenc71_film_18ms.mkv | Clip 5 with Dolby-like timing (18 ms buffer) | plays | Dolby TrueHD 7.1 | |
+| 7 | arc3_7_thdenc71_film_loud.mkv | Clip 5, 9 dB louder | plays | Dolby TrueHD 7.1 | |
+| 8 | arc3_8_thdenc71_long_10min.mkv | Our TrueHD 7.1, ten minutes from every 7.1 source | plays | Dolby TrueHD 7.1 | no dropout; 04:42 to 07:42 front-left noise, which is the source (see step 8 note §4) |
+
+Filled in from Chris's run on 2026-12-01 (`results-2026-12-01/`).
 
 If clip 1 is silent, stop there: the problem is then in the playback chain,
 not in our streams.

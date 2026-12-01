@@ -53,6 +53,8 @@ $Formats = @{
     84934658 = "Multichannel PCM 5.1"; 84934713 = "Dolby 5.1"; 84934714 = "Dolby Digital Plus 5.1"
     84934716 = "Dolby TrueHD 5.1"; 84934718 = "Dolby Multichannel PCM 5.1"; 84934721 = "DTS 5.1"
     118489090 = "Multichannel PCM 7.1"; 118489146 = "Dolby Digital Plus 7.1"; 118489148 = "Dolby TrueHD 7.1"
+    # Seen on the Arc Ultra in Arc test 3 (2026-12-01), our 6.1 TrueHD; the Sonos app showed "Dolby TrueHD 6.1".
+    101711932 = "Dolby TrueHD 6.1"
 }
 $CodecBytes = @{ 0x02 = "PCM"; 0x16 = "no audio"; 0x38 = "Dolby Digital"; 0x39 = "Dolby Digital"
     0x3A = "Dolby Digital Plus"; 0x3C = "Dolby TrueHD"; 0x3E = "Dolby Multichannel PCM"; 0x41 = "DTS" }

@@ -32,7 +32,7 @@ objects coded) and the bitrate.
 | `sample_5.1_DTS.mka` | DTS (core) | 5.1(side) | 48 kHz | Lossy |
 | `sample_7.1_EAC3_DDPlus_Atmos_JOC16_1280k_a.mka` | E-AC-3 + JOC (DD+ Atmos) | 7.1 bed | 48 kHz, 1280 kbit/s | Blu-ray style: AC-3 5.1 core + E-AC-3 dependent substream adding the back pair. Was "Dolby Atmos TrueHD, E-AC-3 5.1.2" (contains no TrueHD) |
 | `sample_7.1_EAC3_DDPlus_Atmos_JOC16_1280k_b.mka` | E-AC-3 + JOC | 7.1 bed | 48 kHz, 1280 kbit/s | Same structure. Was "Dolby Atmos TrueHD, E-AC-3 5.1.4" (contains no TrueHD) |
-| `sample_7.1_EAC3_DDPlus_Atmos_JOC16_1280k_c.mka` | E-AC-3 + JOC | 7.1 bed | 48 kHz, 1280 kbit/s | Same structure. Was "Dolby Atmos TrueHD, E-AC-3 7.1.4" (contains no TrueHD) |
+| `sample_7.1_EAC3_DDPlus_Atmos_JOC16_1280k_c.mka` | E-AC-3 + JOC | 7.1 bed | 48 kHz, 1280 kbit/s | Same structure. Was "Dolby Atmos TrueHD, E-AC-3 7.1.4" (contains no TrueHD). **a, b and c are not programme audio**: as FFmpeg n9.1 decodes them, each is 12 s of silence, then steady full-band noise on front left only (other channels below −95 dBFS), from a calibration part of the 2016 Dolby Atmos demo disc (title tag). Fine for decoder tests, not as listening material (Arc test 3, 2026-12-01) |
 | `sample_5.1_EAC3_DDPlus_Atmos_JOC16_768k.mka` | E-AC-3 + JOC | 5.1(side) bed | 48 kHz, 768 kbit/s | Was `sample_7.1_EAC3_JOC_DDPlus_Atmos.mka`. Carries a `cover.png` attachment stream |
 | `sample_5.1_EAC3_DDPlus_Atmos_JOC16_640k.mka` | E-AC-3 + JOC | 5.1(side) bed | 48 kHz, 640 kbit/s | Was "Dolby Atmos E-AC-3 5.1.2" |
 | `sample_5.1_EAC3_DDPlus_Atmos_JOC12_448k_a.mka` | E-AC-3 + JOC | 5.1(side) bed | 48 kHz, 448 kbit/s | Streaming style. Was "Dolby Atmos E-AC-3 9.1.6" |
