@@ -180,11 +180,46 @@ This is the known weak point of step 5 (`step5-size-and-speed.md` §6), not
 something new to these layouts.
 
 Real audio (the `real` set's new cuts, all from the DTS-HD MA clip, with
-its left back channel standing in for a back centre): see §7.
+its left back channel standing in for a back centre), full CI run:
+
+| Clip | Bytes | Against |
+|---|---|---|
+| 2.1 | 13,503,452 | 0.893 × FFmpeg's encoder |
+| 3.0 | 18,726,070 | 0.953 × FFmpeg's encoder |
+| 3.1 | 19,617,032 | 0.910 × FFmpeg's encoder |
+| 4.0 | 24,082,984 | 0.972 × FFmpeg's encoder |
+| 4.1 | 24,966,498 | 0.935 × FFmpeg's encoder |
+| 5.0 | 28,848,884 | 0.949 × FFmpeg's encoder |
+| 6.0 | 34,087,756 | 0.995 × hz-mlp |
+
+Neither FFmpeg's nor hz-mlp's stream carries a downmix for these layouts,
+ours carries one or two. Dolby's 7.1 reference is unchanged at 0.904 ×
+Dolby's own stream.
 
 ## 7. Gate result
 
-Filled in from the full CI run.
+Met. Full corpus (`full=true`) in CI run 46641318801 on 4d61a09, every
+layout from mono to 7.1 plus 7.1(wide): **682 of 682 `thdenc` cases meet
+the gate**. Each supported case decodes to the source at every
+presentation in FFmpeg n9.1 (with `patches/0001`, §5), truehdd and
+`thdcheck`; `thdcheck` PASS with no warning; `truehdd verify` clean (11
+cases at 176.4 kHz are "conformant, but on no disc format", which is
+true); FFmpeg's MAT packer silent; substream count, substream_info and
+channel assignment as in §1.
+
+- Refused as intended: all 26 7.1(wide) cases; 7.1 at 176.4 and 192 kHz
+  (6); noise that cannot fit 18 Mbit/s (3, as in step 6).
+- Downmixes, worst case against the documented weights: stereo 0.0 (2.1),
+  1.6 to 1.7 (3.0, 3.1, quad, quad + LFE), 2.24 (5.0, 5.1), 3.2 to 3.3
+  (6.x, 7.x) and 3.85 (4.x) input LSBs; middle 3.0 to 3.5 input LSBs for
+  every three-substream layout.
+- Unchanged: Dolby's 7.1 reference 0.904 × Dolby's stream; truehdd keeps
+  end-of-stream padding on the same 12 very short cases as before.
+- Soak: 30 minutes of random configurations in CI (job 142559476964),
+  no failure.
+- Three CI runs failed before this one, none on the encoder's output: a
+  harness crash on other encoders' channel labels, then FFmpeg n9.1's
+  downmix limit and hz-mlp's decoder gaps (§5).
 
 ## 8. Carried into the next steps
 
