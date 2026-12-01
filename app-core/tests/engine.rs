@@ -8,6 +8,11 @@
 //! `Tools::find`). Without them each test says so and passes, unless
 //! `DTS2TRUEHD_REQUIRE_TOOLS=1` (set in CI), where a missing tool fails.
 //! Run them in release mode: the TrueHD encoder is slow without optimisation.
+//!
+//! The disc clips of `tests/reference/` are not in the repository (copy them
+//! with `scripts/get-reference-clips.sh`). The two tests that read them fail
+//! without them, unless `DTS2TRUEHD_NO_CLIPS=1` (set in CI), where they say so
+//! and pass. Every other test uses generated files only.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,6 +35,20 @@ fn tools() -> Option<Tools> {
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+/// Whether the disc clips are in `tests/reference/`. Missing clips fail the
+/// test unless `DTS2TRUEHD_NO_CLIPS=1`.
+fn clips_present() -> bool {
+    if repo().join("tests/reference/sample_7.1_DTS-HD-MA.mka").exists() {
+        return true;
+    }
+    assert!(
+        std::env::var("DTS2TRUEHD_NO_CLIPS").as_deref() == Ok("1"),
+        "tests/reference/ has no disc clips: run scripts/get-reference-clips.sh, or set DTS2TRUEHD_NO_CLIPS=1 to skip these tests"
+    );
+    eprintln!("skipped: no disc clips in tests/reference/ (DTS2TRUEHD_NO_CLIPS=1)");
+    false
 }
 
 /// A fresh, empty folder for one test.
@@ -103,6 +122,9 @@ const ROWS: &[Row] = &[
 #[test]
 fn every_source_row_gives_its_new_tracks_bit_for_bit() {
     let Some(t) = tools() else { return };
+    if !clips_present() {
+        return;
+    }
     let dir = workdir("rows");
     for row in ROWS {
         let clip = repo().join("tests/reference").join(row.clip);
@@ -306,7 +328,7 @@ fn everything_else_is_copied_unchanged() {
 
     // Order: each new track right after its source track.
     let codecs: Vec<&str> = out.tracks.iter().map(|t| t.codec.as_str()).collect();
-    assert_eq!(&codecs[..5], ["HEVC/H.265/MPEG-H", "DTS-HD Master Audio", "TrueHD", "FLAC", "AC-3"]);
+    assert_eq!(&codecs[..5], ["HEVC/H.265/MPEG-H", "DTS", "TrueHD", "FLAC", "AC-3"]);
     // New tracks carry the source track's language tag and flags.
     for n in &report.new_tracks {
         let o = out.track(n.id).unwrap();
@@ -439,15 +461,18 @@ fn checks_before_start() {
     fs::remove_file(&plan.destination).unwrap();
     plan.destination = src.clone();
     assert_eq!(plan.preflight(&info), Err(Error::DestinationIsSource));
-    // About 80 % of 4 s of 8 × 24-bit × 48 kHz PCM.
+    // About 80 % of 4 s of 6 × 24-bit × 48 kHz PCM.
     let est = plan.estimated_new_bytes(&info);
-    assert!((3_000_000..4_000_000).contains(&est), "{est}");
+    assert!((2_500_000..3_000_000).contains(&est), "{est}");
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn damaged_source_stops_with_the_time() {
     let Some(t) = tools() else { return };
+    if !clips_present() {
+        return;
+    }
     let dir = workdir("damaged");
     let src = dir.join("damaged.mkv");
     let mut bytes = fs::read(repo().join("tests/reference/sample_7.1_DTS-HD-MA.mka")).unwrap();

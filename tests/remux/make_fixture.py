@@ -8,8 +8,9 @@ way. It holds, in one Matroska file:
 - HEVC 10-bit video with HDR10 colour data and Dolby Vision profile 8.1
   (an RPU NAL unit in every access unit, and the dvcC configuration that
   mkvmerge writes for it);
-- the DTS-HD MA 7.1 reference clip (cut to the video's length) and a second
-  audio track (AC-3) marked as commentary;
+- a DTS 5.1 track (FFmpeg's DTS core encoder on a generated signal, a
+  different tone in each channel) and a second audio track (AC-3) marked as
+  commentary;
 - PGS subtitles (one forced), SubRip and ASS subtitles;
 - a font as attachment, chapters in two languages, global and track tags;
 - IETF language tags that ISO 639-2 cannot express (es-419, pt-BR, zh-Hant).
@@ -19,8 +20,10 @@ the dovi_tool documentation: an identity mapping, no display metadata. They
 are enough for mkvmerge to recognise profile 8.1 and for FFmpeg to parse them;
 no player is expected to grade with them.
 
-Usage: make_fixture.py OUT_DIR [--dts tests/reference/sample_7.1_DTS-HD-MA.mka]
-Needs: ffmpeg with libx265 and the ac3 encoder, mkvmerge.
+Every stream is generated here: the file holds no disc audio or video.
+
+Usage: make_fixture.py OUT_DIR
+Needs: ffmpeg with libx265 and the dca and ac3 encoders, mkvmerge.
 """
 
 from __future__ import annotations
@@ -287,7 +290,6 @@ def run(cmd: list[str]) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("out", type=Path)
-    ap.add_argument("--dts", type=Path, default=Path(__file__).resolve().parents[1] / "reference/sample_7.1_DTS-HD-MA.mka")
     ap.add_argument("--ffmpeg", default=os.environ.get("FFMPEG", "ffmpeg"))
     ap.add_argument("--mkvmerge", default=os.environ.get("MKVMERGE", "mkvmerge"))
     args = ap.parse_args()
@@ -308,8 +310,11 @@ def main() -> int:
     dv = work / "video_dv.hevc"
     dv.write_bytes(add_rpus(hevc.read_bytes()))
 
-    dts = work / "dts.mka"
-    run(ff + ["-i", str(args.dts), "-map", "0:a:0", "-c", "copy", "-t", str(SECONDS), str(dts)])
+    # One tone per channel (FL, FR, FC, LFE, SL, SR), so a swapped pair shows.
+    tones = "|".join(f"0.25*sin({f}*2*PI*t)" for f in (220, 330, 440, 55, 550, 660))
+    dts = work / "dts.dts"
+    run(ff + ["-f", "lavfi", "-i", f"aevalsrc={tones}:c=5.1(side):s=48000:d={SECONDS}",
+              "-c:a", "dca", "-strict", "-2", "-b:a", "1509k", "-f", "dts", str(dts)])
     ac3 = work / "commentary.ac3"
     run(ff + ["-f", "lavfi", "-i", f"sine=f=440:d={SECONDS}:sample_rate=48000", "-ac", "2", "-c:a", "ac3", "-b:a", "192k", str(ac3)])
 
@@ -332,7 +337,7 @@ def main() -> int:
          "--attachment-description", "Font for the ASS track", "--attachment-mime-type", "font/ttf",
          "--attach-file", str(font),
          "--language", "0:und", "--default-duration", f"0:{FPS[0]}/{FPS[1]}p", str(dv),
-         "--language", "0:es-419", "--track-name", "0:DTS-HD MA 7.1", "--default-track-flag", "0:yes",
+         "--language", "0:es-419", "--track-name", "0:DTS 5.1", "--default-track-flag", "0:yes",
          "--original-flag", "0:yes", str(dts),
          "--language", "0:en", "--track-name", "0:Director's commentary", "--commentary-flag", "0:yes",
          "--default-track-flag", "0:no", str(ac3),

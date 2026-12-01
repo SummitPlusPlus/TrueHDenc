@@ -14,8 +14,9 @@ before any mux code was written.
 
 **Test file** (`tests/remux/fixture.mkv`, built by `tests/remux/make_fixture.py`,
 see `tests/remux/README.md`): HEVC 10-bit with HDR10 colour data and Dolby
-Vision profile 8.1 (an RPU in every access unit, dvvC configuration), the
-DTS-HD MA reference tagged `es-419` with the original flag, AC-3 commentary
+Vision profile 8.1 (an RPU in every access unit, dvvC configuration), a
+generated DTS 5.1 track tagged `es-419` with the original flag (the first
+version used 4 s of the DTS-HD MA disc clip), AC-3 commentary
 in `en`, PGS subtitles in `pt-BR` and a forced PGS track in `es-419`, SubRip
 in `de-CH` with the hearing-impaired flag, ASS in `zh-Hant`, a font as
 attachment, two chapters with English and German names, global tags and a
@@ -121,7 +122,12 @@ that ends them with the app, and are killed within about 50 ms of Stop.
 
 ## 4. Results (Linux, FFmpeg n9.1 from `scripts/build-ffmpeg-linux.sh` with zlib, mkvmerge 82)
 
-`cargo test --release -p app-core` (8 end-to-end tests, about 80 s on 4 cores):
+`cargo test --release -p app-core` (8 end-to-end tests, about 90 s on 4 cores).
+The first test (source rows) and the last (damaged source) read the disc clips,
+which are not in the public repository: with `DTS2TRUEHD_NO_CLIPS=1`, as in CI,
+they are skipped when the clips are missing, and fail without it. The other six
+use generated files only, so CI runs them on Linux and Windows. Results with the
+clips (copied by `scripts/get-reference-clips.sh`):
 
 - Every source row of CONVERSIONS.md with a real clip: DTS-HD MA 7.1, DTS:X,
   DTS-HD HRA 7.1 and DTS 5.1 give TrueHD and FLAC; TrueHD 7.1 and TrueHD Atmos
@@ -133,7 +139,7 @@ that ends them with the app, and are killed within about 50 ms of Stop.
   6.1, 6.1(back), 7.0, 7.1 at 96 kHz each give a bit-exact TrueHD track;
   7.1(wide) and 7.1 at 192 kHz are refused with the tooltip text. PCM 5.1 in
   MKV gives TrueHD and FLAC.
-- The fixture: every copied track the same packet by packet, chapters,
+- The fixture (DTS 5.1 generated): every copied track the same packet by packet, chapters,
   attachments, tags, Dolby Vision 8.1 configuration and HDR data kept; new
   tracks right after the DTS track with its `es-419` tag and original flag.
 - Default flags for "unchanged", "a source track" and "a new track".
