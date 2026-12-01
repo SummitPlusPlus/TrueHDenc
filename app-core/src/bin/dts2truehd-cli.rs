@@ -67,6 +67,10 @@ fn real_main(args: &[String]) -> Result<ExitCode, String> {
         eprint!("{USAGE}");
         return Ok(ExitCode::from(2));
     };
+    if matches!(cmd.as_str(), "-h" | "--help" | "help") {
+        print!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
     let tools = Tools::find().map_err(|e| e.to_string())?;
     match cmd.as_str() {
         "tools" => {
@@ -86,10 +90,6 @@ fn real_main(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "convert" => convert(&tools, &args[1..]),
-        "-h" | "--help" => {
-            print!("{USAGE}");
-            Ok(ExitCode::SUCCESS)
-        }
         _ => Err(format!("unknown command {cmd:?}\n{USAGE}")),
     }
 }
