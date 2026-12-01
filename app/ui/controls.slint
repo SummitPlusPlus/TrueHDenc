@@ -1,0 +1,151 @@
+// Small controls drawn as in the approved mockup. Slint's own Fluent Button
+// has a different size and padding, so the toolbar buttons are drawn here.
+
+import { Theme } from "theme.slint";
+
+// 16 × 16 stroke icons of the mockup, as SVG path data.
+export global Icons {
+    out property <string> add-files: "M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5z M9 1.5v4h4 M8 8v4 M6 10h4";
+    out property <string> add-folder: "M1.5 4a1 1 0 0 1 1-1h3.6l1.4 1.5h6a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z";
+    out property <string> remove: "M2.5 4.5h11 M6 4.5V3h4v1.5 M4 4.5l0.7 9h6.6l0.7-9";
+    out property <string> settings: "M10.2 8a2.2 2.2 0 1 1-4.4 0a2.2 2.2 0 1 1 4.4 0z M8 1.5v2 M8 12.5v2 M1.5 8h2 M12.5 8h2 M3.4 3.4l1.4 1.4 M11.2 11.2l1.4 1.4 M3.4 12.6l1.4-1.4 M11.2 4.8l1.4-1.4";
+}
+
+component Icon16 inherits Path {
+    width: 16px;
+    height: 16px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    fill: transparent;
+    stroke-width: 1.2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// A borderless toolbar button: optional icon, then the label.
+export component ToolbarButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 32px;
+    border-radius: 4px;
+    background: !root.enabled ? transparent : touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        alignment: center;
+
+        if root.icon != "": Icon16 {
+            y: (parent.height - self.height) / 2;
+            commands: root.icon;
+            stroke: root.enabled ? Theme.text : Theme.disabled;
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.body;
+            color: root.enabled ? Theme.text : Theme.disabled;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Start: the only accent-coloured button. Drawn plainly while there's nothing to start.
+export component StartButton inherits Rectangle {
+    in property <bool> enabled;
+    callback clicked;
+
+    height: 32px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.enabled ? Theme.accent : Theme.line;
+    background: !root.enabled ? Theme.ctrl : touch.pressed ? Theme.accent.with-alpha(0.8) : touch.has-hover ? Theme.accent.with-alpha(0.9) : Theme.accent;
+    accessible-role: button;
+    accessible-label: "Start";
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        alignment: center;
+
+        Path {
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            commands: "M3 1.8v8.4L10 6z";
+            fill: root.enabled ? Theme.accent-text : Theme.disabled;
+        }
+        Text {
+            text: "Start";
+            font-size: Theme.body;
+            font-weight: 500;
+            color: root.enabled ? Theme.accent-text : Theme.disabled;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A standard bordered button (dialogs).
+export component PlainButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked;
+
+    height: 32px;
+    min-width: 96px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.primary ? Theme.accent : Theme.ctrl-border;
+    background: root.primary ? (touch.pressed ? Theme.accent.with-alpha(0.8) : touch.has-hover ? Theme.accent.with-alpha(0.9) : Theme.accent) : (touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.hover : Theme.ctrl);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    Text {
+        text: root.text;
+        font-size: Theme.body;
+        font-weight: root.primary ? 500 : 400;
+        color: root.primary ? Theme.accent-text : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ToolbarSeparator inherits Rectangle {
+    width: 17px;
+    Rectangle {
+        width: 1px;
+        height: 20px;
+        background: Theme.line;
+    }
+}

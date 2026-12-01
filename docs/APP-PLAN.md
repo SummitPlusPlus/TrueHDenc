@@ -1,8 +1,10 @@
 # Build plan: the Windows app
 
-Status: **plan only, waiting for Chris's GO** (written 2026-12-01). Nothing in
-this file has been built yet, except the movie recipe in section 1, which only
-uses programs that already exist.
+Status: written 2026-12-01. **Phase 1 released by Chris on 2026-12-01**
+(GO with his answers to section 6: full bit-for-bit check on by default; Add
+FLAC / Add TrueHD disabled on AC-3, DD+ and DD+ Atmos tracks; a portable zip,
+fully self-contained, with settings in a folder next to the exe). Phases 2 and
+3 wait for their own GO. Step log at the end of this file.
 
 The encoder is finished (`docs/ENCODER-PLAN.md`, steps 0 to 8 merged, Arc test 3
 passed on 2026-12-01 for 7.1, 5.1 and 6.1). This plan turns it into the app
@@ -226,3 +228,9 @@ GO phase 3 ─ C1 ─ real-movie Arc test ─ app-v0.1.0
 5. **Real films for the fidelity check after A3:** which 2 or 3 (ideally one
    with Dolby Vision or HDR10+, one with PGS subtitles)? Only the file names
    are needed now; the check runs on your PC, nothing is uploaded.
+
+## 7. Step log
+
+| Step | Thread | Estimate | Real time | Notes |
+|---|---|---|---|---|
+| A1 | "Build app phase 1" (2026-12-01) | 60 to 90 min | about 60 min, plus 22 min CI | PR #22. Explorer drop through the winit hook, no Win32 fallback needed; accent from Slint's Fluent palette; Skia as the default renderer, not yet measured on a real PC: CI's Windows runner has no screen (`docs/research/app-a1-skeleton.md`). |
