@@ -1,0 +1,197 @@
+//! What one file's job does: the new tracks, their names, the default track
+//! and where the new file goes; and the checks before it starts.
+
+use std::path::{Path, PathBuf};
+
+use crate::offer::{offer, Target};
+use crate::probe::{MediaInfo, Track, TrackKind};
+use crate::Error;
+
+/// One new track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTrack {
+    /// The source track it is made from (mkvmerge track ID).
+    pub source: u32,
+    pub target: Target,
+    /// Track name; [`default_name`] unless the user changed it.
+    pub name: String,
+}
+
+/// Which audio track players pick first in the new file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DefaultAudio {
+    /// As in the source; new tracks are not default.
+    #[default]
+    Unchanged,
+    /// This source track (mkvmerge ID); every other audio track is not default.
+    Source(u32),
+    /// This new track (index into [`Plan::new_tracks`]); every other audio
+    /// track is not default.
+    New(usize),
+}
+
+/// One file's job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    /// In the order they are added; each lands right after its source track.
+    pub new_tracks: Vec<NewTrack>,
+    pub default_audio: DefaultAudio,
+}
+
+/// How a job checks its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Decode each new track from the new file and compare it bit for bit with
+    /// the source track (Chris, 2026-12-01: on by default).
+    pub full_check: bool,
+    /// Also compare every copied track packet by packet, and the chapters,
+    /// attachments and tags (reads source and new file once more; for the
+    /// fidelity check on real films and the tests).
+    pub check_copies: bool,
+    /// Encoder threads; `None` = one per core.
+    pub threads: Option<usize>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { full_check: true, check_copies: false, threads: None }
+    }
+}
+
+/// "Movie (DTS2TrueHD).mkv" next to "Movie.mkv".
+pub fn default_destination(source: &Path) -> PathBuf {
+    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    source.with_file_name(format!("{stem} (DTS2TrueHD).mkv"))
+}
+
+/// "TrueHD 7.1", "FLAC 5.1".
+pub fn default_name(track: &Track, target: Target) -> String {
+    let layout = track.audio.as_ref().map(|a| a.layout.short_name()).unwrap_or_default();
+    format!("{} {layout}", target.name()).trim().to_string()
+}
+
+impl Plan {
+    /// A job that adds nothing yet, writing to the default destination.
+    pub fn new(info: &MediaInfo) -> Plan {
+        Plan {
+            source: info.path.clone(),
+            destination: default_destination(&info.path),
+            new_tracks: Vec::new(),
+            default_audio: DefaultAudio::Unchanged,
+        }
+    }
+
+    /// Adds a `target` copy of track `source`, named by [`default_name`].
+    pub fn add(&mut self, info: &MediaInfo, source: u32, target: Target) -> Result<usize, Error> {
+        let track = info.track(source).ok_or_else(|| Error::Plan(format!("The file has no track {source}.")))?;
+        let offer = offer(track).ok_or_else(|| Error::Plan(format!("Track {source} isn't an audio track.")))?;
+        offer.get(target).clone().map_err(|reason| Error::Unavailable { track: source, target, reason })?;
+        if self.new_tracks.iter().any(|n| n.source == source && n.target == target) {
+            return Err(Error::Plan(format!("Track {source} already gets a {target} copy.")));
+        }
+        self.new_tracks.push(NewTrack { source, target, name: default_name(track, target) });
+        Ok(self.new_tracks.len() - 1)
+    }
+
+    /// Checks the job against the file it was made for.
+    pub fn validate(&self, info: &MediaInfo) -> Result<(), Error> {
+        if self.new_tracks.is_empty() {
+            return Err(Error::Plan("No new tracks.".into()));
+        }
+        let mut seen = Vec::new();
+        for n in &self.new_tracks {
+            let track =
+                info.track(n.source).ok_or_else(|| Error::Plan(format!("The file has no track {}.", n.source)))?;
+            let offer = offer(track).ok_or_else(|| Error::Plan(format!("Track {} isn't an audio track.", n.source)))?;
+            offer.get(n.target).clone().map_err(|reason| Error::Unavailable {
+                track: n.source,
+                target: n.target,
+                reason,
+            })?;
+            if seen.contains(&(n.source, n.target)) {
+                return Err(Error::Plan(format!("Track {} gets two {} copies.", n.source, n.target)));
+            }
+            seen.push((n.source, n.target));
+        }
+        match self.default_audio {
+            DefaultAudio::Source(id) if info.track(id).map(|t| t.kind) != Some(TrackKind::Audio) => {
+                return Err(Error::Plan(format!("Track {id} isn't an audio track.")))
+            }
+            DefaultAudio::New(i) if i >= self.new_tracks.len() => {
+                return Err(Error::Plan(format!("There is no new track {i}.")))
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Bytes the new tracks take, estimated from the source's PCM size (about
+    /// 80 % of it, more than TrueHD and FLAC need on real audio).
+    pub fn estimated_new_bytes(&self, info: &MediaInfo) -> u64 {
+        let seconds = info.duration.unwrap_or(0.0);
+        self.new_tracks
+            .iter()
+            .filter_map(|n| info.track(n.source)?.audio.as_ref())
+            .map(|a| {
+                let pcm = f64::from(a.sample_rate) * f64::from(a.channels) * f64::from(a.bit_depth.unwrap_or(24)) / 8.0;
+                (pcm * seconds * 0.8) as u64
+            })
+            .sum()
+    }
+
+    /// The checks before Start: the destination is new and not the source,
+    /// and its drive has room for the new file and the temporary tracks.
+    pub fn preflight(&self, info: &MediaInfo) -> Result<(), Error> {
+        self.validate(info)?;
+        if same_file(&self.destination, &self.source) {
+            return Err(Error::DestinationIsSource);
+        }
+        if self.destination.exists() {
+            return Err(Error::DestinationExists(self.destination.clone()));
+        }
+        let dir = parent_dir(&self.destination);
+        if !dir.is_dir() {
+            return Err(Error::Io { path: dir, message: "The folder doesn't exist.".into() });
+        }
+        let new = self.estimated_new_bytes(info);
+        // The new file (source plus new tracks), the temporary tracks while
+        // the file is written, and some room to spare.
+        let needed = info.file_size + 2 * new + 64 * 1024 * 1024;
+        let available = fs4::available_space(&dir).map_err(|e| Error::io(&dir, e))?;
+        if available < needed {
+            return Err(Error::NotEnoughSpace { drive: drive_name(&dir), needed: info.file_size + new, available });
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn parent_dir(p: &Path) -> PathBuf {
+    match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+fn drive_name(dir: &Path) -> String {
+    let full = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if let Some(Component::Prefix(p)) = full.components().next() {
+            match p.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => return format!("{}:", d as char),
+                _ => {}
+            }
+        }
+    }
+    full.display().to_string()
+}

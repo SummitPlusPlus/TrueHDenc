@@ -8,7 +8,9 @@ The project's open work. Tick an item off in the same PR that finishes it.
       https://claude.ai/artifact/Ha4uhBH2R5dCT14fQNoCQW
       (UI text and its sources: `/mnt/project-files/mockup/text-pass.md` in the project files).
       Approved by Chris on 2026-11-30. Build plan (steps, gates, estimates, a movie
-      recipe to try before the app exists): `docs/APP-PLAN.md`, waiting for Chris's GO.
+      recipe to try before the app exists): `docs/APP-PLAN.md`. Phase 1 released by
+      Chris 2026-12-01. Step A3 (conversion engine `app-core` and the test command
+      `dts2truehd-cli`) done: `docs/research/app-engine.md`.
 - [x] Decide the UI toolkit: **Slint** (Chris, 2026-11-30, no test app first).
 - [ ] With Slint, accept files dropped from Explorer through the `unstable-winit-030`
       feature and `WinitWindowAccessor::on_winit_window_event` (winit's dropped and
@@ -80,9 +82,10 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [ ] Next Arc kits: don't use the three DD+ Atmos JOC16 1280k excerpts as listening
       material: as FFmpeg decodes them they are front-left calibration noise
       (`docs/research/step8-windows-and-arc-kit.md` §4).
-- [ ] App: get the layout from ffprobe's channel mask with `Layout::from_channel_mask`;
-      have FFmpeg map hexagonal and 6.1(back) sources to the side-pair order; offer FLAC
-      for `UnsupportedChannelMask` (wides, front-centre pairs, heights).
+- [x] App: get the layout from ffprobe's channel layout with `Layout::from_channel_mask`;
+      map hexagonal and 6.1(back) sources to the side-pair order; offer FLAC for
+      `UnsupportedChannelMask` (wides, front-centre pairs, heights). Done in step A3
+      (`app-core/src/layout.rs`; the engine reorders the samples itself).
 - [ ] Optional second size pass for 7.1 (Chris decides; the size gate of step 5 is met
       without it): our 7.1 with both downmixes is 1.9 % and 3.2 % larger than hz-mlp's
       7.1 without any on two of three real clips. The open points are listed in
@@ -93,6 +96,16 @@ The project's open work. Tick an item off in the same PR that finishes it.
       test 3, whose clips 2, 5 and 7 are the same tests from the current encoder (step 8).
 - [x] Arc test runner `tools/arc-monitor/` (bundled mpv, logs Sonos `HTAudioIn`): worked on
       the HTPC 2026-11-30. Next kits need a video that matches the audio.
+
+- [ ] Optional: fidelity check on one or two of Chris's films with Dolby Vision or PGS
+      (`dts2truehd-cli convert Movie.mkv --add 1:truehd --check-copies` on his PC). The
+      remux fixture `tests/remux/fixture.mkv` already covers Dolby Vision 8.1, HDR10, PGS,
+      SRT, ASS, attachments, two-language chapters and IETF tags. Not blocking.
+- [ ] Report to MKVToolNix: raw TrueHD 7.1 at 96 kHz and 5.1 at 192 kHz from `thdenc`
+      isn't recognised by mkvmerge 82 (as `.thd`); the engine wraps such streams in a
+      `.mka` first (`docs/research/app-engine.md` §3). Check with the pinned 102.0 first.
+- [ ] Engine: a file with two source tracks to convert is read once per source track;
+      decode both in one FFmpeg run if that turns out to matter on real films.
 
 ## Build and release
 

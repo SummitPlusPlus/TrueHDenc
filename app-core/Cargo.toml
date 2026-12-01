@@ -1,0 +1,29 @@
+[package]
+name = "app-core"
+description = "The conversion engine of the DTS2TrueHD app: probe, plan, encode, mux, check. No UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "app_core"
+
+[[bin]]
+name = "dts2truehd-cli"
+path = "src/bin/dts2truehd-cli.rs"
+
+[dependencies]
+thdenc = { path = "../encoder/thdenc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+md-5 = "0.10"
+fs4 = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+win32job = "2"
+
+[lints]
+workspace = true

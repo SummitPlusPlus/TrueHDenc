@@ -1,8 +1,8 @@
 # Build plan: the Windows app
 
-Status: **plan only, waiting for Chris's GO** (written 2026-12-01). Nothing in
-this file has been built yet, except the movie recipe in section 1, which only
-uses programs that already exist.
+Status: phase 1 released by Chris on 2026-12-01. Step A3 (conversion engine)
+done: `app-core/`, `docs/research/app-engine.md`. The new file is written by
+**mkvmerge**, not FFmpeg (section 2, "Remuxing fidelity").
 
 The encoder is finished (`docs/ENCODER-PLAN.md`, steps 0 to 8 merged, Arc test 3
 passed on 2026-12-01 for 7.1, 5.1 and 6.1). This plan turns it into the app
@@ -117,7 +117,12 @@ pass. Shown in the file row, the status bar, the title bar ("0:41 remaining")
 and the Windows taskbar button. While a queue runs the app keeps Windows from
 sleeping (`SetThreadExecutionState`, as HandBrake does).
 
-**Remuxing fidelity.** FFmpeg's Matroska writer is what Arc tests 1 to 3 used
+**Remuxing fidelity.** *Decided in step A3 (2026-12-01): mkvmerge writes the
+new file.* On a test film with Dolby Vision, PGS, attachments and IETF language
+tags, FFmpeg's Matroska writer turned "es-419" into "spa", kept one chapter
+language of two and dropped a tag; mkvmerge kept everything, and both kept
+every packet (`docs/research/app-engine.md` §1). Chris had suggested mkvmerge
+the same day. The rest of this paragraph is the original plan: FFmpeg's Matroska writer is what Arc tests 1 to 3 used
 and Plex played. Real films carry more than our test clips (Dolby Vision and
 HDR10+ data, PGS subtitles, attachments, chapters, tags, IETF language codes),
 so step A3 compares source and output stream by stream on real films. If FFmpeg
