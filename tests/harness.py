@@ -144,9 +144,16 @@ def read_wav_int(path: str, case: dict) -> np.ndarray:
     return v.reshape(-1, ch)
 
 
+def raw_format(path: str) -> list[str]:
+    """Name the demuxer for a raw stream. FFmpeg is built with every demuxer (for the app), and
+    content probing takes some very short TrueHD streams for MPEG-TS (a 0x47 byte every 188)."""
+    ext = os.path.splitext(path)[1].lower()
+    return {".thd": ["-f", "truehd"], ".mlp": ["-f", "mlp"]}.get(ext, [])
+
+
 def ffmpeg_decode(thd: str, bits: int, downmix: str | None = None) -> tuple[np.ndarray | None, int, str, str]:
     """Decode with FFmpeg to int64 (n, ch) at the source bit depth. Returns (pcm, channels, layout, log)."""
-    probe = [FFPROBE, "-v", "error"] + (["-downmix", downmix] if downmix else []) + [
+    probe = [FFPROBE, "-v", "error"] + (["-downmix", downmix] if downmix else []) + raw_format(thd) + [
         "-show_entries", "stream=channels,channel_layout", "-of", "json", thd]
     rc, out, _ = run(probe)
     try:
@@ -154,8 +161,8 @@ def ffmpeg_decode(thd: str, bits: int, downmix: str | None = None) -> tuple[np.n
         chans, layout = int(st["channels"]), st.get("channel_layout", "?")
     except Exception:
         return None, 0, "?", out
-    cmd = [FFMPEG, "-hide_banner", "-v", "verbose"] + (["-downmix", downmix] if downmix else []) + [
-        "-i", thd, "-c:a", "pcm_s32le", "-f", "s32le", "-"]
+    cmd = [FFMPEG, "-hide_banner", "-v", "verbose"] + (["-downmix", downmix] if downmix else []) + \
+        raw_format(thd) + ["-i", thd, "-c:a", "pcm_s32le", "-f", "s32le", "-"]
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
     log = p.stderr.decode("utf-8", "replace")
     if p.returncode != 0:
@@ -719,7 +726,7 @@ def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, ke
             d24, c24, _, _ = ffmpeg_decode(thd, 24, "stereo") if case["bits"] != 24 else (d2c, c2, None, None)
             r["pres_2ch"].update(downmix_deviation(src24, case["labels"], d24, c24, 2, 128 * spa))
     mka = thd[:-4] + ".mka"
-    rc, mlog, _ = run([FFMPEG, "-y", "-v", "error", "-i", thd, "-c", "copy", "-f", "matroska", mka])
+    rc, mlog, _ = run([FFMPEG, "-y", "-v", "error", *raw_format(thd), "-i", thd, "-c", "copy", "-f", "matroska", mka])
     if rc != 0:
         r["mkv"] = {"error": mlog[-300:]}
     else:
