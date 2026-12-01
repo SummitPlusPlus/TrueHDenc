@@ -179,8 +179,8 @@ pub(crate) fn probe_with(tools: &Tools, path: &Path, cancel: &CancelToken) -> Re
 }
 
 pub(crate) fn mkvmerge_json(tools: &Tools, path: &Path, cancel: &CancelToken) -> Result<Value, Error> {
-    let mut cmd = command(&tools.mkvmerge);
-    cmd.args(["--ui-language", "en_US", "--output-charset", "UTF-8", "-J"]).arg(path);
+    let mut cmd = tools.mkvmerge_command();
+    cmd.arg("-J").arg(path);
     let what = describe(&cmd);
     let (_, out, err) = output(cmd, cancel).map_err(|e| Error::tool(&tools.mkvmerge, e))?;
     if cancel.is_cancelled() {

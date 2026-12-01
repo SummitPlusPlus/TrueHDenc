@@ -602,8 +602,8 @@ impl<'a> Job<'a> {
     fn mux(&mut self, encoded: &[Encoded], partial: &Path) -> Result<(), Error> {
         self.stage(Stage::Writing, "Writing the new file…".into());
         let (src_defaults, new_defaults) = self.defaults();
-        let mut cmd = command(&self.tools.mkvmerge);
-        cmd.args(["--ui-language", "en_US", "--output-charset", "UTF-8", "--gui-mode", "-o"]).arg(partial);
+        let mut cmd = self.tools.mkvmerge_command();
+        cmd.args(["--gui-mode", "-o"]).arg(partial);
         if self.plan.default_audio != DefaultAudio::Unchanged {
             for (id, d) in &src_defaults {
                 cmd.args(["--default-track-flag", &format!("{id}:{}", u8::from(*d))]);

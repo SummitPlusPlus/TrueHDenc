@@ -98,8 +98,10 @@ that ends them with the app, and are killed within about 50 ms of Stop.
   asks `mkvmerge -J` first and, only if needed, copies the stream into a
   `.mka` with FFmpeg (`-c copy`). Worth reporting to MKVToolNix with a sample
   (TODO).
-- `--ui-language en` is refused by mkvmerge ("no translation available");
-  `en_US` works (found by the A2 thread).
+- English has different codes per build: mkvmerge 82 on Linux refuses
+  `--ui-language en` and takes `en_US`, the official Windows 102.0 refuses
+  `en_US` and takes `en` (both found by the A2 thread). The engine takes the
+  code from `mkvmerge --ui-language list`, once per program.
 - **mkvmerge re-derives audio timestamps** from the sample count: with a 1 ms
   time base some DTS packets move by up to 2 ms, payloads identical (A2
   thread). The copy check accepts 2.1 ms. On the fixture, every packet of

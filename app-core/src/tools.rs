@@ -38,6 +38,27 @@ impl Tools {
         }
     }
 
+    /// A mkvmerge command with English messages (the engine reads them).
+    /// Builds name English differently (Linux 82 knows `en_US` only, the
+    /// Windows 102.0 release `en` only), so the code comes from
+    /// `mkvmerge --ui-language list`, asked once per program.
+    pub(crate) fn mkvmerge_command(&self) -> std::process::Command {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        static CODES: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+        let codes = CODES.get_or_init(|| Mutex::new(HashMap::new()));
+        let code = {
+            let mut map = codes.lock().expect("ui language cache");
+            map.entry(self.mkvmerge.clone()).or_insert_with(|| english_code(&self.mkvmerge)).clone()
+        };
+        let mut cmd = command(&self.mkvmerge);
+        if let Some(code) = code {
+            cmd.args(["--ui-language", &code]);
+        }
+        cmd.args(["--output-charset", "UTF-8"]);
+        cmd
+    }
+
     /// The first line each program prints about its version, for the log.
     pub fn versions(&self) -> String {
         let cancel = CancelToken::new();
@@ -84,4 +105,18 @@ fn find_one(name: &str, var: &str, dirs: &[PathBuf]) -> Result<PathBuf, Error> {
         .map(|d| d.join(&file))
         .find(|p| p.is_file())
         .ok_or_else(|| Error::ToolMissing(file.clone()))
+}
+
+/// The code mkvmerge lists for English ("en", "en_US" or "en_GB").
+fn english_code(mkvmerge: &Path) -> Option<String> {
+    let mut cmd = command(mkvmerge);
+    cmd.args(["--ui-language", "list"]);
+    let (_, out, _) = output(cmd, &CancelToken::new()).ok()?;
+    let text = String::from_utf8_lossy(&out);
+    let codes: Vec<&str> = text.lines().filter_map(|l| l.split_whitespace().next()).collect();
+    ["en", "en_US", "en_GB"]
+        .into_iter()
+        .find(|c| codes.contains(c))
+        .or_else(|| codes.iter().copied().find(|c| c.starts_with("en_")))
+        .map(str::to_string)
 }
