@@ -549,7 +549,7 @@ def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
                      "lossless_checks": p["lossless_checks"]}
         md5 = {"thdcheck": p["md5"]}
         # FFmpeg: the widest presentation by default, the others through -downmix.
-        names_ff = [TRUEHD_TO_FFMPEG.get(l) for l in p["labels"]]
+        names_ff = [TRUEHD_TO_FFMPEG.get(l) or l for l in p["labels"]]
         key = None if n == widest else next(
             (k for k, v in DOWNMIX_LABELS.items() if sorted(v) == sorted(names_ff) or (n == 2 and k == "stereo")),
             None)
