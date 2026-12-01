@@ -187,7 +187,14 @@ impl Schedule {
     /// Choose the peak rate and the arrival of every unit.
     pub fn solve(&self) -> Result<(Solved, Vec<u16>), Error> {
         let mut delays = Vec::with_capacity(self.units());
-        let (mut lo, mut hi) = (1, self.peak_limit);
+        // No unit takes more than two frames to arrive. In Dolby's streams
+        // none takes more than 1.85 (`strict-checker.md` §1), and FFmpeg's
+        // MAT packer warns of "unusual frame timing" from 512 samples between
+        // two arrivals at 48 kHz. Only short streams, where the lowest peak
+        // that fits 75 ms can be very low, ever reach this floor.
+        let largest = (0..self.units()).map(|unit| self.total(unit)).max().unwrap_or(0);
+        let floor = (u64::from(largest) * 256).div_ceil(2 * self.spa as u64) as u32;
+        let (mut lo, mut hi) = (floor.clamp(1, self.peak_limit), self.peak_limit);
         if !self.fits(hi, &mut delays) {
             return Err(self.refusal(hi, &mut delays));
         }
@@ -299,19 +306,19 @@ mod tests {
     #[test]
     fn a_burst_is_sent_ahead_at_the_peak_and_follows_dolbys_rule() {
         let mut s = Schedule::new(&seven_one());
-        let sizes: Vec<u16> = (0..2000).map(|n| if (500..540).contains(&n) { 1200 } else { 200 }).collect();
+        let sizes: Vec<u16> = (0..2000).map(|n| if (500..800).contains(&n) { 500 } else { 100 }).collect();
         for &w in &sizes {
             s.push(0, &split(w)).unwrap();
         }
         let (solved, delays) = s.solve().unwrap();
         let peak = solved.peak_data_rate;
-        // The burst needs 1200 × 256 / 40 = 7680 if sent in its own frames,
-        // more than TrueHD allows (6000), but can be spread over 75 ms
-        // (3600 samples): the 40 units may each take 89 samples more than a
-        // frame, 129 samples, at 1200 × 256 / 129 = 2382. The 8ch decoder's
-        // 120,000 bytes do not bind for so short a burst.
-        assert_eq!(peak, 2382);
-        assert!(solved.max_delay <= 3600 && solved.max_delay > 3500, "{}", solved.max_delay);
+        // The burst needs 500 × 256 / 40 = 3200 if sent in its own frames,
+        // but can be spread over 75 ms (3600 samples): the 300 units may
+        // each take 11 samples more than a frame, 51 samples, at
+        // 500 × 256 / 51 = 2510. Neither the buffers nor the two-frame floor
+        // (1600) bind.
+        assert_eq!(peak, 2510);
+        assert!(solved.max_delay <= 3600 && solved.max_delay > 3300, "{}", solved.max_delay);
         assert!(solved.buffers.iter().all(|b| b.bytes <= b.limit), "{:?}", solved.buffers);
         // One less and the delays no longer fit.
         assert!(!s.delays(peak - 1, &mut Vec::new()));
@@ -322,6 +329,19 @@ mod tests {
             assert!(i64::from(sizes[n]) * 256 <= (its[n + 1] - its[n]) * i64::from(peak));
         }
         assert!(solved.held_back > 200);
+    }
+
+    #[test]
+    fn no_unit_takes_more_than_two_frames() {
+        // Two units: the lowest peak that fits 75 ms would be tiny, and the
+        // first unit would take thousands of samples to arrive.
+        let mut s = Schedule::new(&stereo());
+        s.push(0, &[150]).unwrap();
+        s.push(0, &[32]).unwrap();
+        let (solved, delays) = s.solve().unwrap();
+        assert_eq!(solved.peak_data_rate, 480);
+        let its = arrivals(&delays, 40);
+        assert!(its[1] - its[0] <= 80);
     }
 
     #[test]

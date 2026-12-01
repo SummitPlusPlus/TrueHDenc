@@ -147,7 +147,7 @@ impl Format {
         // Mix levels. Dolby's 7.1 reference says 105 dB (35) for the 7.1,
         // and for each downmix 105 dB plus the gain by which that downmix
         // is quieter: 36 for its 5.1 (1 dB down) and 41 for its stereo (6 dB
-        // down; `docs/research/step6-timing-and-buffers.md` §4). The source
+        // down; `docs/research/step6-timing-and-buffers.md` §6). The source
         // says nothing about how it was mixed, so 105 dB, the level films are
         // mixed to, stands in for it; the downmixes add their own gains
         // (`fold.rs`): 7.66 dB for the stereo of 5.1, 6.02 and 9.89 dB for the

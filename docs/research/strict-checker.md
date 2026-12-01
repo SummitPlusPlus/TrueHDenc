@@ -90,6 +90,13 @@ Not confirmed: Swift_TrueHD's statement that DEE picks the lowest peak that
 keeps the delay within 3,600 samples. Our clips are excerpts (see 5) with
 delays up to 859 and 82 samples, so they can neither show nor refute it.
 
+Added in encoder step 6 (`step6-timing-and-buffers.md` §3 and §5): the rule
+is checked with `max(dur, frame / 4)` in place of `dur`, so that it never asks
+for two arrivals closer than `timing.input-gap` allows; on both Dolby
+references this gives the same times. And the same search run on the unit
+sizes of Dolby's 7.1 reference gives 1394 at 75 ms, not Dolby's 1566: on this
+excerpt Dolby did not choose the lowest peak that fits 75 ms.
+
 ### 2. Clip B's dropouts have a specific cause
 
 B2 (B with the layout corrected) plays on the Arc with dropouts. In the path

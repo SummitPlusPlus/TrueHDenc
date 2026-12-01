@@ -195,7 +195,7 @@ n9.1.
 | `timing.latency-high` | FIFO delay must not exceed 75 ms | truehdd, block.rs (LatencyTooHigh); MLP AES 1999 |
 | `timing.input-gap` | input_timing steps must be between a quarter frame and 75 ms | truehdd, access_unit.rs (TimingTooShort, TimingTooLong) |
 | `timing.fifo-presentation` | the 2ch and 6ch decoders' FIFOs must stay within 30,000 and 90,000 bytes | truehdd, utils/fifo.rs |
-| `timing.dee-schedule` | each access unit should arrive as late as the peak rate and its presentation time allow, as in Dolby's encoder | DEE profile, docs/research/strict-checker.md |
+| `timing.dee-schedule` | each access unit should arrive as late as the peak rate and its presentation time allow, as in Dolby's encoder, but never less than a quarter frame before the next | DEE profile, docs/research/strict-checker.md |
 | `fold.not-a-downmix` | a lower presentation should be a downmix of the higher one, not its first channels unchanged | DEE profile, docs/research/phase1-findings.md §1 |
 
 ### Info
