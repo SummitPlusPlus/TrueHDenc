@@ -314,8 +314,10 @@ jobs:
         shell: pwsh
         run: |
           "## Tools for Windows`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          foreach ($f in "compare.txt", "paths.txt", "mux.txt") {
-            if (Test-Path "out/ffmpeg-check/$f") { '```'; Get-Content "out/ffmpeg-check/$f"; '```' } 
+          & {
+            foreach ($f in "compare.txt", "paths.txt", "mux.txt") {
+              if (Test-Path "out/ffmpeg-check/$f") { '```'; Get-Content "out/ffmpeg-check/$f"; '```' }
+            }
           } | Out-File -Append $env:GITHUB_STEP_SUMMARY
 
   candidates:
