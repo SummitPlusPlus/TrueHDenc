@@ -8,7 +8,8 @@
 # the new ones) and compares the verdicts with the phase 1 baseline; with
 # long=true it also encodes and checks a two-hour 7.1 stream
 # (scripts/long-stream.sh, the long-stream gate of encoder step 6) and soaks
-# the encoder with random layouts, rates and input for 30 minutes (step 7).
+# the encoder with random layouts, rates and input for 30 minutes (step 7;
+# soak=true runs that alone).
 name: CI
 
 # Not on every push to a work branch: the repository is private, so runs use
@@ -24,7 +25,11 @@ on:
         type: boolean
         default: false
       long:
-        description: "Encode and check a two-hour 7.1 stream (about 30 minutes) and soak the encoder with random input (30 minutes)"
+        description: "Encode and check a two-hour 7.1 stream (about 30 minutes), and soak"
+        type: boolean
+        default: false
+      soak:
+        description: "Soak the encoder with random layouts, rates and input (30 minutes)"
         type: boolean
         default: false
 
@@ -236,7 +241,7 @@ jobs:
 
   soak:
     name: Soak (random input, 30 minutes)
-    if: github.event_name == 'workflow_dispatch' && inputs.long
+    if: github.event_name == 'workflow_dispatch' && (inputs.long || inputs.soak)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
