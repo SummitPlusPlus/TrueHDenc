@@ -6,5 +6,8 @@
   same commit or PR, with how the new mark was verified.
 - Never edit `ffmpeg/` in place; FFmpeg changes live in `patches/` as a
   `git format-patch` series applied by the build scripts.
-- `tests/reference/` holds real disc clips; keep `tests/reference/README.md`
-  (description + SHA-256) in sync when adding one.
+- The real disc clips of `tests/reference/` are NOT in git (public repository,
+  excerpts of Chris's discs): they live in the project files under
+  `reference-clips/` and `scripts/get-reference-clips.sh` copies them in. Never
+  commit audio from a disc. Keep `tests/reference/README.md` (description +
+  SHA-256) in sync when adding one.

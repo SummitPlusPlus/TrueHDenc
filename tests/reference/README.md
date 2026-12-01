@@ -1,9 +1,20 @@
 # Reference samples
 
 Clips supplied by Chris from discs he owns, kept as format references and as
-inputs for later conversion tests. Long sources are stored here as their first
-60 s (stream copy, no re-encode); the full originals are in the project's
-shared files under `samples/` with the same names.
+inputs for later conversion tests. Long sources are cut to their first 60 s
+(stream copy, no re-encode); the full originals are in the project's shared
+files under `samples/` with the same names.
+
+**The clips themselves are not in the repository** (Chris, 2026-12-01: the
+repository is public, the clips are excerpts of his discs, and they were
+removed from its history). The copy that counts is in the project's shared
+files under `reference-clips/`; `scripts/get-reference-clips.sh` copies it
+here and checks every file against the SHA-256 list below. Git ignores
+`*.mka` and `*.ac3` in this folder. CI has no copy, so tests that need a clip
+skip there (`DTS2TRUEHD_NO_CLIPS=1`, `docs/CI.md`).
+
+Adding a clip: put it in the shared `reference-clips/` folder, add its row
+and its SHA-256 here, never `git add` it.
 
 All were checked on 2026-11-30 with FFmpeg n9.1 (full decode, zero errors).
 TrueHD clips were also checked with `tests/tools/thd_inspect.py` (all checksums,
