@@ -16,6 +16,13 @@ The project's open work. Tick an item off in the same PR that finishes it.
       feature and `WinitWindowAccessor::on_winit_window_event` (winit's dropped and
       hovered file events). Slint doesn't expose these itself yet, so prove this early
       in the app build. Show "About Slint" in the About dialog (royalty-free license).
+- [x] App step A2 (2026-12-01): `ffmpeg.exe`, `ffprobe.exe` (our build) and
+      `mkvmerge.exe` (official, pinned) for Windows as the CI artifact
+      `tools-windows-x64-<sha>`; findings in `docs/research/a2-windows-tools.md`.
+- [ ] When MKVToolNix releases a new version: move `scripts/fetch-mkvmerge-windows.sh`
+      to it (pin the new SHA-256 after checking it) and recheck the 2 ms DTS
+      timestamp shift (`docs/research/a2-windows-tools.md` §4).
+- [ ] Release zip (C1): carry the licence and README files of the tools folder.
 
 ## Encoder (part 1)
 

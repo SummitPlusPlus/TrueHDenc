@@ -400,7 +400,12 @@ def mux(args):
     run([ffmpeg, "-v", "error", "-nostdin", "-y", "-flags:a", "+bitexact", "-i", src, "-map", "0:a:0",
          "-c:a", "flac", flac])
     dst = work / f"{src.stem} (DTS2TrueHD).mkv"
-    p = subprocess.run([str(args.mkvmerge), "--gui-mode", "--ui-language", "en_US", "-o", str(dst), str(src),
+    # English messages: the code is "en_US" in the Linux builds and something else in the
+    # Windows build, so take it from the program's own list.
+    langs = run([args.mkvmerge, "--ui-language", "list"]).stdout.decode("utf-8", "replace").split()
+    ui = next(c for c in ("en", "en_US", "en_GB") if c in langs)
+    print(f"English UI code: {ui}")
+    p = subprocess.run([str(args.mkvmerge), "--gui-mode", "--ui-language", ui, "-o", str(dst), str(src),
                         "--language", "0:es-419", "--track-name", "0:FLAC 7.1 (Prüfung)",
                         "--default-track-flag", "0:no", str(flac)], capture_output=True)
     if p.returncode not in (0, 1):  # 1 = finished with warnings
