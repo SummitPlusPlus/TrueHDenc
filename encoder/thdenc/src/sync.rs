@@ -16,15 +16,17 @@ const DIALOGUE_NORM_UNITY: u32 = 31;
 ///
 /// Everything not listed is written as zero: both multichannel types, every
 /// reserved field, `flags` (the FIFO delay is not promised to be constant and
-/// the 8ch assignment uses Table 10), the control-enabled bits, the DRC start
-/// up gain, the mix levels and source formats, and there is no
-/// `extra_channel_meaning`.
+/// the 8ch assignment uses Table 10), the control-enabled bits (there are no
+/// DRC words), the DRC start up gain and the source formats, and there is no
+/// `extra_channel_meaning`. Dialogue levels are 31, no level change, in all
+/// three presentations.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MajorSync {
     pub rate_code: u32,
     pub modifiers: [u32; 3],
     pub assignment6: u32,
     pub assignment8: u32,
+    pub mix_levels: [u32; 3],
     /// In units of 1/16 bit per sample period.
     pub peak_data_rate: u32,
     pub substreams: u32,
@@ -38,6 +40,7 @@ impl MajorSync {
             modifiers: format.modifiers,
             assignment6: format.assignment6,
             assignment8: format.assignment8,
+            mix_levels: format.mix_levels,
             peak_data_rate,
             substreams: format.substreams as u32,
             substream_info: format.substream_info,
@@ -72,12 +75,12 @@ impl MajorSync {
         w.put(1, 0); // reserved
         w.put(7, 0); // drc_start_up_gain
         w.put(6, DIALOGUE_NORM_UNITY); // 2ch_dialogue_norm
-        w.put(6, 0); // 2ch_mix_level
+        w.put(6, self.mix_levels[0]); // 2ch_mix_level
         w.put(5, DIALOGUE_NORM_UNITY); // 6ch_dialogue_norm
-        w.put(6, 0); // 6ch_mix_level
+        w.put(6, self.mix_levels[1]); // 6ch_mix_level
         w.put(5, 0); // 6ch_source_format
         w.put(5, DIALOGUE_NORM_UNITY); // 8ch_dialogue_norm
-        w.put(6, 0); // 8ch_mix_level
+        w.put(6, self.mix_levels[2]); // 8ch_mix_level
         w.put(6, 0); // 8ch_source_format
         w.put(1, 0); // reserved
         w.put(1, 0); // extra_channel_meaning_present
@@ -104,8 +107,10 @@ mod tests {
         assert_eq!(b[10..14], [0, 0, 0, 0]);
         assert_eq!(b[14..16], [0x92, 0x34]);
         assert_eq!(b[16..18], [0x10, 0x14]);
-        // channel_meaning: 17 zero bits, then 011111 000000 11111 000000 00000 11111 000000 000000 0 0.
-        assert_eq!(b[18..26], [0x00, 0x00, 0x3E, 0x07, 0xC0, 0x07, 0xC0, 0x00]);
+        // channel_meaning: 17 zero bits, then dialogue level 31 and mix
+        // level 35 for each presentation, source formats 0:
+        // 011111 100011 11111 100011 00000 11111 100011 000000 0 0.
+        assert_eq!(b[18..26], [0x00, 0x00, 0x3F, 0x1F, 0xE3, 0x07, 0xE3, 0x00]);
         assert_eq!(u16::from_be_bytes([b[26], b[27]]), check::major_sync_crc(&b[..26]));
     }
 
@@ -127,6 +132,8 @@ mod tests {
         // 00 and 01, 6ch assignment 01111, modifier 00, 8ch assignment 0x004F.
         assert_eq!(b[4..8], [0x00, 0x17, 0x80, 0x4F]);
         assert_eq!(b[16..18], [0x30, 0x7C]);
+        // Mix levels 45, 41 and 35: 105 dB plus the gain of each downmix.
+        assert_eq!(b[18..26], [0x00, 0x00, 0x3F, 0x6F, 0xE9, 0x07, 0xE3, 0x00]);
     }
 
     #[test]

@@ -13,6 +13,9 @@
 //!                       input_timing[n+1] - ceil(words[n] * 256 / peak_data_rate))
 //! ```
 //!
+//! where the second term is never less than a quarter frame before the next
+//! unit (`timing.input-gap`; the two readings agree on Dolby's streams).
+//!
 //! and `peak_data_rate` is the rate that schedule is held to: over each full
 //! reference it equals the highest rate reached, and in any stretch of them
 //! it is the second limit for some units.
@@ -111,7 +114,12 @@ pub fn analyse(rep: &mut Report, ms: &MajorSync, recs: &[AuRecord], layout: &Lay
         let dur = (words * 256 + peak - 1) / peak;
         peak_limited += usize::from(gap == dur);
         if let Some(out) = &out {
-            let want = (out[i] - spa).min(its[i + 1] - dur);
+            // Never closer than a quarter frame to the next unit, which
+            // `timing.input-gap` asks for. Dolby's rule alone would put a
+            // very small unit (digital silence) right before a held-back one
+            // closer than that; on Dolby's references, which have no unit
+            // that small, both readings give the same times.
+            let want = (out[i] - spa).min(its[i + 1] - dur.max(spa / 4));
             dee_checked += 1;
             if its[i] == want {
                 dee_ok += 1;

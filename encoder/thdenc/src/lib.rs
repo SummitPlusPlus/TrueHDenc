@@ -1,6 +1,6 @@
 //! `thdenc`: a Dolby TrueHD (MLP FBA) encoder, written clean-room in Rust.
 //!
-//! Mono, stereo, 5.1 and 7.1 so far (steps 1 to 5 of `docs/ENCODER-PLAN.md`),
+//! Mono, stereo, 5.1 and 7.1 so far (steps 1 to 6 of `docs/ENCODER-PLAN.md`),
 //! with every check word, coded losslessly with prediction filters and
 //! Huffman codes chosen by counting bits, channels predicted from each other
 //! where that makes the stream smaller, and restart intervals coded on
@@ -11,6 +11,11 @@
 //! are: a stereo downmix, a 5.1 downmix with the second, and the eight input
 //! channels bit for bit with the third ([`Layout::Surround71`]). The other
 //! layouts follow in later steps and do not change the interface below.
+//!
+//! Every access unit arrives at the decoder on Dolby's schedule: as late as
+//! its playback and the stream's peak rate allow, with the peak the lowest
+//! that keeps every unit within 75 ms and every decoder's buffer within its
+//! size. Audio that does not fit TrueHD's 18 Mbit/s even so is refused.
 //!
 //! ```
 //! use thdenc::{Config, Encoder, Layout};
@@ -41,11 +46,13 @@ mod format;
 mod matrix;
 mod predict;
 mod restart;
+mod schedule;
 mod sync;
 mod unit;
 
 pub use encoder::{CancelHandle, Config, Encoder, Progress, Summary};
 pub use format::Layout;
+pub use schedule::DecoderBuffer;
 
 /// Version of this crate, as written by the command-line program.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -70,8 +77,13 @@ pub enum Error {
     NoAudio,
     /// An access unit came out longer than the format can describe.
     AccessUnitTooLarge { access_unit: u64 },
-    /// An access unit would exceed TrueHD's limit of 18 Mbit/s.
+    /// The audio cannot be delivered within TrueHD's limit of 18 Mbit/s:
+    /// even at that rate the access units up to this one would have to
+    /// wait longer than 75 ms in the decoder.
     DataRateTooHigh { access_unit: u64 },
+    /// Even at TrueHD's highest rate a decoder's buffer would have to hold
+    /// more than it may.
+    DecoderBufferTooSmall { channels: u8, bytes: u32, limit: u32 },
     /// The encoder was stopped through its [`CancelHandle`].
     Cancelled,
     /// An earlier call failed, so the stream cannot be continued.
@@ -103,9 +115,16 @@ impl std::fmt::Display for Error {
             Error::AccessUnitTooLarge { access_unit } => {
                 write!(f, "access unit {access_unit} is longer than 8190 bytes")
             }
-            Error::DataRateTooHigh { access_unit } => {
-                write!(f, "access unit {access_unit} exceeds the 18 Mbit/s limit of TrueHD")
-            }
+            Error::DataRateTooHigh { access_unit } => write!(
+                f,
+                "the audio up to access unit {access_unit} exceeds the 18 Mbit/s limit of TrueHD, \
+                 even with the 75 ms the decoder may buffer"
+            ),
+            Error::DecoderBufferTooSmall { channels, bytes, limit } => write!(
+                f,
+                "the audio exceeds the 18 Mbit/s limit of TrueHD: a {channels}-channel decoder would have to \
+                 buffer {bytes} bytes, {limit} are allowed"
+            ),
             Error::Cancelled => f.write_str("encoding was cancelled"),
             Error::Aborted => f.write_str("encoding stopped after an earlier error"),
             Error::Io(e) => write!(f, "writing the stream failed: {e}"),

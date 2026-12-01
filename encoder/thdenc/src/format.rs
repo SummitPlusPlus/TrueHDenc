@@ -14,6 +14,10 @@ pub(crate) const MAX_ACCESS_UNIT_WORDS: usize = 0xFFF;
 /// Highest data rate an FBA stream may reach (2018, §2.7).
 pub(crate) const MAX_BITS_PER_SECOND: u64 = 18_000_000;
 
+/// `mix_level` of a presentation that is not a downmix: 105 dB, 70 + 35
+/// (2018, §4.3), as in both of Dolby's references.
+const MIX_LEVEL: u32 = 35;
+
 /// Channel layout of the audio handed to the encoder.
 ///
 /// Samples are interleaved in the order given for each layout.
@@ -79,6 +83,9 @@ pub(crate) struct Format {
     /// For each matrix channel, the input channel it is taken from, where
     /// the stream's channel order is not the input's.
     pub input_order: Option<[usize; 8]>,
+    /// 2ch, 6ch and 8ch `mix_level` (2018, §4.3): the peak mixing level of
+    /// each presentation, 70 dB + value.
+    pub mix_levels: [u32; 3],
     /// `substream_info` (2018, Tables 14 and 15).
     pub substream_info: u32,
     /// Substreams in every access unit.
@@ -137,6 +144,19 @@ impl Format {
             // surrounds present (Table 9).
             Layout::Surround71 => ([0, 1, 0], 0x0F, 0x4F, 0x7C, 3),
         };
+        // Mix levels. Dolby's 7.1 reference says 105 dB (35) for the 7.1,
+        // and for each downmix 105 dB plus the gain by which that downmix
+        // is quieter: 36 for its 5.1 (1 dB down) and 41 for its stereo (6 dB
+        // down; `docs/research/step6-timing-and-buffers.md` §4). The source
+        // says nothing about how it was mixed, so 105 dB, the level films are
+        // mixed to, stands in for it; the downmixes add their own gains
+        // (`fold.rs`): 7.66 dB for the stereo of 5.1, 6.02 and 9.89 dB for the
+        // 5.1 and stereo of 7.1.
+        let mix_levels = match layout {
+            Layout::Mono | Layout::Stereo => [MIX_LEVEL; 3],
+            Layout::Surround51 => [MIX_LEVEL + 8, MIX_LEVEL, MIX_LEVEL],
+            Layout::Surround71 => [MIX_LEVEL + 10, MIX_LEVEL + 6, MIX_LEVEL],
+        };
         // A 7.1 WAVE file has the back pair before the side pair.
         let input_order = (layout == Layout::Surround71).then_some([0, 1, 2, 3, 6, 7, 4, 5]);
         let peak_limit = (MAX_BITS_PER_SECOND * 16 / u64::from(sample_rate)).min(0x7FFF) as u32;
@@ -151,6 +171,7 @@ impl Format {
             assignment6,
             assignment8,
             input_order,
+            mix_levels,
             substream_info,
             substreams,
             peak_limit,
@@ -160,12 +181,6 @@ impl Format {
     /// Samples in one sample frame times samples per access unit.
     pub fn values_per_au(&self) -> usize {
         self.samples_per_au * self.channels
-    }
-
-    /// `peak_data_rate` an access unit of `words` 16-bit words needs when the
-    /// next one arrives `gap` samples later (2018, §2.7 and §4.2.6).
-    pub fn rate_of(&self, words: usize, gap: usize) -> u32 {
-        (words * 256).div_ceil(gap) as u32
     }
 }
 
@@ -218,9 +233,5 @@ mod tests {
     fn peak_limit_is_18_mbit_or_the_field_width() {
         assert_eq!(Format::new(Layout::Stereo, 48_000, 24).unwrap().peak_limit, 6000);
         assert_eq!(Format::new(Layout::Stereo, 192_000, 24).unwrap().peak_limit, 1500);
-        // 1875 bytes in 40 samples at 48 kHz is exactly 18 Mbit/s.
-        let f = Format::new(Layout::Stereo, 48_000, 24).unwrap();
-        assert_eq!(f.rate_of(1875 / 2 + 1, 40), 6004);
-        assert_eq!(f.rate_of(937, 40), 5997);
     }
 }
