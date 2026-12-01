@@ -34,7 +34,7 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [ ] Build the encoder `thdenc` as laid out in `docs/ENCODER-PLAN.md` (steps 0 to 9, each
       with its gate, grouped into phases A to D). Chris releases one phase at a time:
       phases A (steps 0 to 2) and B (steps 3 and 4) released 2026-11-30, C (steps 5 and 6)
-      released 2026-12-01, D not yet. Step 0 (test
+      and D (steps 7 to 9) released 2026-12-01. Step 0 (test
       bench, skeleton, CI) done. Step 1 (bitstream core: mono and stereo, stored without
       compression, every check word, library interface) done; findings in
       `docs/research/step1-bitstream-core.md`. Step 2 (lossless coding: FIR and IIR
@@ -49,7 +49,11 @@ The project's open work. Tick an item off in the same PR that finishes it.
       restart intervals on several cores) done; 0.904 × Dolby's size on its own 7.1
       reference, findings in `docs/research/step5-size-and-speed.md`. Step 6 (Dolby's
       arrival schedule, peak rate, decoder buffers, mix levels) done; findings in
-      `docs/research/step6-timing-and-buffers.md`. Phase C is complete. Each
+      `docs/research/step6-timing-and-buffers.md`. Phase C is complete. Phase D
+      (steps 7 to 9) released 2026-12-01. Step 7 (every layout from mono to
+      7.1, Blu-ray rate limits, random and soak tests, interface frozen in
+      `encoder/INTERFACE.md`) done; findings in
+      `docs/research/step7-layouts-and-rates.md`. Each
       step's thread fills in the step log at the end of that file.
 - [ ] Chris to decide (step 6 §6 and §9): should the stereo downmixes carry a dialogue
       level that brings them back to the loudness of the full mix, as Dolby's 7.1 title
@@ -58,6 +62,12 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [ ] Next Arc kit (step 8): our streams now keep up to 75 ms in the decoder's FIFO,
       Dolby's 7.1 reference 18 ms. Include a loud passage so the Arc sees units held
       back near 75 ms; a shorter delay target is a one-line change if it minds.
+- [ ] Arc kit (step 8): add a 6.1 clip. Only Dolby's 7.1 shows how Dolby lays out three
+      substreams, and our 6.1 (DTS-ES) puts the back centre in the third
+      (`docs/research/step7-layouts-and-rates.md` §8).
+- [ ] App: get the layout from ffprobe's channel mask with `Layout::from_channel_mask`;
+      have FFmpeg map hexagonal and 6.1(back) sources to the side-pair order; offer FLAC
+      for `UnsupportedChannelMask` (wides, front-centre pairs, heights).
 - [ ] Optional second size pass for 7.1 (Chris decides; the size gate of step 5 is met
       without it): our 7.1 with both downmixes is 1.9 % and 3.2 % larger than hz-mlp's
       7.1 without any on two of three real clips. The open points are listed in

@@ -4,7 +4,7 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it; 2026-12-01, encoder step 5: `thdenc` streams are smaller and are encoded on several cores, no mark changed; encoder step 6: Dolby's arrival schedule and decoder buffers, loud high-rate audio no longer refused unless it exceeds 18 Mbit/s for good, no mark changed).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it; 2026-12-01, encoder step 5: `thdenc` streams are smaller and are encoded on several cores, no mark changed; encoder step 6: Dolby's arrival schedule and decoder buffers, loud high-rate audio no longer refused unless it exceeds 18 Mbit/s for good, no mark changed; encoder step 7: `thdenc` writes every layout from mono to 7.1 that a source has, row for the other layouts added, no existing mark changed).
 
 ## Targets
 
@@ -34,6 +34,7 @@ Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC
 | DTS-HD MA + DTS:X | the 7.1 bed only, lossless | ✅ 7.1 bed | 🔧 7.1 bed | ⏳ | ⏳ | ⏳ 5.1 | Height/object data cannot be decoded by any open decoder, so it is lost. Label the new track "7.1", not "7.1.4"; an Atmos target could only carry the 7.1 bed |
 | DTS-HD High Resolution 7.1 | 7.1, lossy | ✅ 7.1 / 24-bit | 🔧 7.1 | ⏳ | ⏳ | ⏳ 5.1 | Decode with `-flags bitexact` (fixed-point DTS decoder, 24-bit integer output); FLAC then stores exactly the decoded audio. Without it the decoder outputs float, and converting to 24-bit adds a rounding step |
 | DTS 5.1 (core) | 5.1, lossy | ✅ 5.1 / 24-bit | ⚠️ 5.1 | ⏳ | ⏳ | ⏳ | As above: decode with `-flags bitexact`. TrueHD caveat as for DTS-HD MA 5.1 |
+| DTS-HD MA / DTS / PCM in another layout: 2.1, 3.0, 3.1, 4.0 (L C R S), 4.1, quad, quad + LFE, 5.0, 6.0, 6.1 (DTS-ES), 7.0 | that layout, lossless or lossy | ⚠️ that layout | 🔧 that layout | ⏳ | ⏳ | ⏳ | `thdenc` writes all of them with a real stereo downmix, and 6.0, 6.1, 7.0, 4.0 and 4.1 with a 5.x or 3.x downmix too (`docs/research/step7-layouts-and-rates.md`). Not yet called by the app and not played on the Arc. No real clip in these layouts yet; the harness cuts them from the 7.1 clips. FLAC carries any layout, but no clip in these layouts has been checked. Layouts with wides, front-centre pairs or heights (7.1(wide)) are refused with a message; FLAC is the fallback for them |
 | Dolby TrueHD 7.1 | 7.1, 24-bit | ✅ 7.1 / 24-bit | ➖ | ⏳ | ⏳ | ⏳ 5.1 | The Arc plays it natively |
 | Dolby TrueHD + Atmos | the 7.1 fallback layer only | ⚠️ 7.1 | ❌ | ➖ | ⏳ | ⏳ 5.1 | FLAC is a bit-exact copy of the 7.1 fallback, without the Atmos objects. TrueHD Atmos → DD+ Atmos would need the Atmos objects decoded, which FFmpeg cannot do |
 | Dolby Digital Plus + Atmos (E-AC-3 JOC) | the bed only (5.1 or 7.1), lossy | ❌ | ❌ | ⏳ | ➖ | ⏳ 5.1 | The Arc plays DD+ Atmos natively. Clips with 5.1 beds (streaming style) and 7.1 beds (Blu-ray style, AC-3 core + dependent substream) decode cleanly |
@@ -131,4 +132,16 @@ Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, A
   (`scripts/long-stream.sh`), which FFmpeg also decodes bit for bit
   (`docs/research/step6-timing-and-buffers.md`). The 🔧 7.1 marks still
   wait for the Arc and for the app to call `thdenc`.
+- `thdenc` after step 7: every layout from mono to 7.1 that a source has (the
+  new row above), each with a real stereo downmix. 6.0, 6.1, 7.0, 4.0 and
+  4.1 use three substreams like Dolby's 7.1, with a 5.1, 5.0, 3.1 or 3.0
+  downmix for 6-channel decoders. More than six channels go up to 96 kHz, as
+  on Blu-ray. Every other channel layout is refused with a message that names
+  its channels. Mono, stereo, 5.1 and 7.1 are byte for byte the streams of
+  step 6. Verified in the Rust tests (every layout at every rate and at 16, 20
+  and 24 bits, 120 random configurations, a 30-minute soak in CI: `thdcheck`
+  PASS with no warning and bit for bit) and on the whole harness corpus with
+  FFmpeg n9.1, truehdd and `thdcheck` (`docs/research/step7-layouts-and-rates.md`
+  §7). The new row is 🔧 until the app calls `thdenc` and the Arc has played
+  a clip with three substreams and a back centre (6.1).
 - (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.
