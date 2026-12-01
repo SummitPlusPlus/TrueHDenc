@@ -312,8 +312,14 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg mkvtoolnix > /dev/null
           mkdir -p out/ffmpeg-check
           python3 scripts/ffmpeg-check.py make-test-mkv out/ffmpeg-check/test-film.mkv --ffmpeg /usr/bin/ffmpeg
+          # The disc clips only where they exist (not in the public repository or with
+          # DTS2TRUEHD_NO_CLIPS=1); the test film then has generated audio instead.
+          clips=()
+          if [ "${DTS2TRUEHD_NO_CLIPS:-}" != 1 ] && [ -e tests/reference/sample_7.1_DTS-HD-MA.mka ]; then
+            clips=(tests/reference/*.mka tests/reference/*.ac3)
+          fi
           python3 scripts/ffmpeg-check.py fingerprint out/ffmpeg-check/linux.json --bin build/ffmpeg-linux/install/bin \
-            tests/reference/*.mka tests/reference/*.ac3 out/ffmpeg-check/test-film.mkv
+            "${clips[@]}" out/ffmpeg-check/test-film.mkv
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-check-linux
@@ -355,7 +361,11 @@ jobs:
       - name: Every reference clip decodes to the Linux build's PCM
         shell: pwsh
         run: |
-          $files = @(Get-ChildItem tests/reference -Include *.mka, *.ac3 -Name | ForEach-Object { "tests/reference/$_" }) + "out/ffmpeg-check/test-film.mkv"
+          $clips = @()
+          if ($env:DTS2TRUEHD_NO_CLIPS -ne "1" -and (Test-Path tests/reference/sample_7.1_DTS-HD-MA.mka)) {
+            $clips = @(Get-ChildItem tests/reference -Include *.mka, *.ac3 -Name | ForEach-Object { "tests/reference/$_" })
+          }
+          $files = $clips + "out/ffmpeg-check/test-film.mkv"
           python scripts/ffmpeg-check.py fingerprint out/ffmpeg-check/windows.json --bin out/tools @files
           python scripts/ffmpeg-check.py compare out/ffmpeg-check/linux.json out/ffmpeg-check/windows.json | Tee-Object out/ffmpeg-check/compare.txt
           if ($LASTEXITCODE) { exit 1 }
@@ -367,7 +377,11 @@ jobs:
       - name: mkvmerge adds a track and keeps everything else
         shell: pwsh
         run: |
-          foreach ($f in "out/ffmpeg-check/test-film.mkv", "tests/reference/sample_7.1_DTS-HD-MA.mka", "tests/reference/sample_7.1_TrueHD.mka") {
+          $files = @("out/ffmpeg-check/test-film.mkv")
+          if ($env:DTS2TRUEHD_NO_CLIPS -ne "1" -and (Test-Path tests/reference/sample_7.1_DTS-HD-MA.mka)) {
+            $files += "tests/reference/sample_7.1_DTS-HD-MA.mka", "tests/reference/sample_7.1_TrueHD.mka"
+          }
+          foreach ($f in $files) {
             python scripts/ffmpeg-check.py mux "$env:RUNNER_TEMP/mux" --bin out/tools --mkvmerge out/tools/mkvmerge.exe $f | Tee-Object -Append out/ffmpeg-check/mux.txt
             if ($LASTEXITCODE) { exit 1 }
           }

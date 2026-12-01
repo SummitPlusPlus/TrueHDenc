@@ -15,6 +15,9 @@ multi-language chapter names), so "intact" is checked on mkvmerge's output.
       subtitles (the PGS stream is written here, FFmpeg has no PGS encoder),
       chapters with non-ASCII titles, a font attachment and cover art,
       languages, titles, default, forced, commentary and hearing-impaired flags.
+      Without the disc clips (public repository, CI with DTS2TRUEHD_NO_CLIPS=1)
+      the audio is generated instead: FLAC 7.1 24-bit, TrueHD 5.1, DTS 5.1,
+      AC-3 5.1 and E-AC-3 5.1, made from a test signal by the full FFmpeg.
 
   fingerprint OUT.json --bin DIR FILE...
       With DIR's ffmpeg and ffprobe: the MD5 of every audio track's decoded
@@ -55,7 +58,7 @@ EXE = ".exe" if os.name == "nt" else ""
 def run(cmd, **kw):
     p = subprocess.run([str(c) for c in cmd], capture_output=True, **kw)
     if p.returncode != 0:
-        err = p.stderr.decode("utf-8", "replace") if isinstance(p.stderr, bytes) else p.stderr
+        err = (p.stdout or b"").decode("utf-8", "replace")[-2000:] + (p.stderr or b"").decode("utf-8", "replace")
         raise SystemExit(f"failed ({p.returncode}): {' '.join(map(str, cmd))}\n{err[-3000:]}")
     return p
 
@@ -106,6 +109,39 @@ def write_pgs(path, width=1920, height=1080):
         pcs = struct.pack(">HHBHBBBB", width, height, 0x10, 2 * i + 1, 0x00, 0, 0, 0)
         data += _seg(0x16, pcs, end) + _seg(0x17, wds, end) + _seg(0x80, b"", end)
     Path(path).write_bytes(bytes(data))
+
+
+def clips_available():
+    """The disc clips are not in the public repository or in CI (DTS2TRUEHD_NO_CLIPS=1);
+    sessions fetch them with scripts/get-reference-clips.sh."""
+    return os.environ.get("DTS2TRUEHD_NO_CLIPS") != "1" and (REF / "sample_7.1_DTS-HD-MA.mka").exists()
+
+
+def generated_audio(ff, t, seconds):
+    """Without the disc clips: one track per decoder the app needs, encoded here from a
+    test signal (a different tone and level in every channel, plus noise)."""
+    def signal(layout, n):
+        tones = "|".join(f"0.25*sin(2*PI*{110 * (k + 1)}*t)+0.02*(random(0)-0.5)" for k in range(n))
+        return ["-f", "lavfi", "-i", f"aevalsrc=exprs={tones}:s=48000:c={layout}:d={seconds}"]
+
+    tracks = [
+        # lossless 7.1, 24-bit: the source the app turns into TrueHD or FLAC
+        ("en", "FLAC 7.1 (generated)", "flac71.flac", signal("7.1", 8),
+         ["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"], []),
+        ("en-GB", "Dolby TrueHD 5.1 (generated)", "truehd51.thd", signal("5.1(side)", 6),
+         ["-c:a", "truehd", "-strict", "-2"], []),
+        ("es-419", "DTS 5.1 (generated)", "dts51.dts", signal("5.1(side)", 6),
+         ["-c:a", "dca", "-strict", "-2", "-b:a", "1509k"], []),
+        ("de", "Dolby Digital 5.1 (generated)", "ac3.ac3", signal("5.1(side)", 6),
+         ["-c:a", "ac3", "-b:a", "640k"], ["--commentary-flag", "0:yes"]),
+        ("fr", "Dolby Digital Plus 5.1 (generated)", "eac3.eac3", signal("5.1(side)", 6),
+         ["-c:a", "eac3", "-b:a", "1024k"], []),
+    ]
+    out = []
+    for lang, name, fname, src, enc, extra in tracks:
+        run([ff, "-v", "error", "-y", *src, *enc, t / fname])
+        out.append((lang, name, t / fname, extra))
+    return out
 
 
 def make_test_mkv(args):
@@ -171,15 +207,25 @@ def make_test_mkv(args):
         # Films come from MakeMKV or mkvmerge, which keep audio timestamps exact (FFmpeg's
         # Matroska muxer rounds each DTS frame's 10.667 ms). So mkvmerge adds the audio,
         # straight from the disc clips, and cuts the whole file to the first 10 seconds.
-        run([args.mkvmerge, "-q", "-o", out, "--split", f"parts:00:00:00-00:00:{int(dur):02d}",
-             t / "ffmpeg.mkv",
-             "--language", "0:en", "--track-name", "0:DTS-HD MA 7.1", "--default-track-flag", "0:yes",
-             REF / "sample_7.1_DTS-HD-MA.mka",
-             "--language", "0:en-GB", "--track-name", "0:Dolby TrueHD 7.1", "--default-track-flag", "0:no",
-             REF / "sample_7.1_TrueHD.mka",
-             "--language", "0:de", "--track-name", "0:Dolby Digital EX", "--default-track-flag", "0:no",
-             "--commentary-flag", "0:yes", REF / "sample_5.1_AC3_SurroundEX_flagged_640k.ac3",
-             "--track-order", "0:0,0:1,1:0,2:0,3:0,0:2,0:3,0:4"])
+        if clips_available():
+            audio = [
+                ("en", "DTS-HD MA 7.1", REF / "sample_7.1_DTS-HD-MA.mka", []),
+                ("en-GB", "Dolby TrueHD 7.1", REF / "sample_7.1_TrueHD.mka", []),
+                ("de", "Dolby Digital EX", REF / "sample_5.1_AC3_SurroundEX_flagged_640k.ac3",
+                 ["--commentary-flag", "0:yes"]),
+            ]
+        else:
+            audio = generated_audio(ff, t, int(dur) + 1)
+        # Cut the clips to the first seconds (mkvmerge cannot split FLAC, and the generated
+        # audio already has the video's length).
+        cut = ["--split", f"parts:00:00:00-00:00:{int(dur):02d}"] if clips_available() else []
+        cmd = [args.mkvmerge, "-q", "-o", out, *cut, t / "ffmpeg.mkv"]
+        for i, (lang, name, path, extra) in enumerate(audio):
+            cmd += ["--language", f"0:{lang}", "--track-name", f"0:{name}",
+                    "--default-track-flag", f"0:{'yes' if i == 0 else 'no'}", *extra, path]
+        # Video, then the audio tracks, then the subtitles (as on a disc).
+        order = ["0:0", "0:1"] + [f"{i + 1}:0" for i in range(len(audio))] + ["0:2", "0:3", "0:4"]
+        run(cmd + ["--track-order", ",".join(order)])
     print(f"wrote {out} ({out.stat().st_size} bytes)")
 
 

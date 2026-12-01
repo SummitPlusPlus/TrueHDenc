@@ -90,6 +90,13 @@ the disc clips, SubRip, ASS (default + forced) and PGS (hearing impaired)
 subtitles, three chapters with German and Japanese titles, a font attachment
 and cover art. The PGS stream is written by the script (FFmpeg has no PGS
 encoder): three captions in Blu-ray .sup format that FFmpeg's decoder reads.
+Without the disc clips (they left the public repository and CI on
+2026-12-01, `DTS2TRUEHD_NO_CLIPS=1`), the test film's audio is generated
+instead (FLAC 7.1 24-bit, TrueHD 5.1, DTS 5.1, AC-3 5.1 and E-AC-3 5.1 from
+a test signal, one track per decoder the app needs) and the checks run on the
+test film alone; with the clips present (a session that ran
+`scripts/get-reference-clips.sh`) they run on every clip as before. The
+results in §5 are from runs with the clips.
 Dolby Vision is covered by the engine's fixture (A3,
 `tests/remux/make_fixture.py`), not here.
 
