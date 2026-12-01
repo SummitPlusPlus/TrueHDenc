@@ -121,6 +121,16 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [x] Decide where long runs go: GitHub Actions from a pushed branch (Chris, 2026-11-30).
       `.github/workflows/ci.yml` runs Rust tests on Linux, a Windows build check and the
       harness; "Run workflow" with full=true runs the whole corpus.
+- [x] Actions minutes ran out on 2026-12-01 (2,000 a month while private, about 2,540 used
+      in two days). The repository is public since then, so runners are free. CI now skips
+      docs-only changes and runs only the jobs whose files a pull request changed; rules
+      and the measured cost per job in `docs/CI.md`.
+- [x] Disc clips out of the public repository (Chris, 2026-12-01: move them out, rewrite
+      the history, drop clip tests from CI). They live in the project files under
+      `reference-clips/`; `scripts/get-reference-clips.sh` copies them in. What CI no longer
+      checks and threads run in a session instead: `docs/CI.md`.
+- [ ] Chris: ask GitHub Support to purge the clips from the old pull request refs and
+      cached views after the history rewrite (only the owner can; `docs/CI.md`).
 - [ ] Report to truehdd: `decode` keeps the end-of-stream padding when the last access unit
       carries a restart header (`docs/research/step1-bitstream-core.md`, section 6).
 - [ ] Build the app and `thdenc.exe` in CI and publish releases as a zip (encoder step 8).
