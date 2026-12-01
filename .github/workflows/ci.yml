@@ -7,15 +7,19 @@
 # Windows app's checks, build and zip (job "App (Windows)"); the Windows
 # build, zipped as thdenc-windows-x64 (a release on a thdenc-v* tag), which
 # must write the same bytes as the Linux build on the corpus (step 8); and
-# the harness on the quick sets (stress, real audio, awkward lengths) with every
-# encoder, plus both Dolby references through all strict checks. tests/gate.py
-# then fails the run if a case of our own encoder misses its gate.
-# "Run workflow" with full=true runs the whole corpus (phase 1's 320 cases and
-# the new ones) and compares the verdicts with the phase 1 baseline; with
-# long=true it also encodes and checks a two-hour 7.1 stream
-# (scripts/long-stream.sh, the long-stream gate of encoder step 6) and soaks
-# the encoder with random layouts, rates and input for 30 minutes (step 7;
-# soak=true runs that alone).
+# the harness on the quick sets (stress, awkward lengths, layouts) with every
+# encoder. tests/gate.py then fails the run if a case of our own encoder
+# misses its gate.
+# "Run workflow" with full=true runs the whole corpus and compares the verdicts
+# with the phase 1 baseline; soak=true soaks the encoder with random layouts,
+# rates and input for 30 minutes (step 7).
+#
+# No disc clips in CI (Chris, 2026-12-01): they are excerpts of his discs and
+# the repository is public. Everything that needs them (the real-audio set,
+# the Dolby references through every strict check, the checker's clip tests,
+# the two-hour stream of step 6) runs in a cloud session after
+# scripts/get-reference-clips.sh; docs/CI.md lists it. DTS2TRUEHD_NO_CLIPS=1
+# lets tests that need a clip skip instead of fail.
 name: CI
 
 # Not on every push to a work branch (a pull request runs it, so a push
@@ -37,10 +41,6 @@ on:
         description: "Run the whole harness corpus (about 1,400 encodes)"
         type: boolean
         default: false
-      long:
-        description: "Encode and check a two-hour 7.1 stream (about 30 minutes), and soak"
-        type: boolean
-        default: false
       soak:
         description: "Soak the encoder with random layouts, rates and input (30 minutes)"
         type: boolean
@@ -52,6 +52,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  DTS2TRUEHD_NO_CLIPS: "1"
 
 permissions:
   contents: read
@@ -165,7 +166,7 @@ jobs:
       # a private repository; the cache does not). Same inputs, same key.
       - id: key
         run: |
-          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress real lengths layouts"; fi
+          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress lengths layouts"; fi
           echo "sets=$sets" >> "$GITHUB_OUTPUT"
           echo "corpus=corpus-${{ hashFiles('tests/gen_samples.py', 'tests/reference/**') }}-${{ needs.ffmpeg.outputs.key }}-$(echo $sets | tr ' ' '-')" >> "$GITHUB_OUTPUT"
       - id: cache
@@ -389,18 +390,9 @@ jobs:
         run: |
           cargo build --release -p thdenc-cli
           cargo build --release --manifest-path tools/thdcheck/Cargo.toml
-      - name: Dolby references pass every check
-        run: |
-          eval "$(scripts/build-candidates.sh --env)"
-          FF=build/ffmpeg-linux/install/bin/ffmpeg
-          mkdir -p out/refs
-          for ref in sample_7.1_TrueHD sample_7.1_MLP_FBA_TrueHD_Atmos; do
-            $FF -v error -y -i tests/reference/$ref.mka -map 0:a:0 -c copy -f truehd out/refs/$ref.thd
-            python3 tests/harness.py --check-stream out/refs/$ref.thd out/refs > out/refs/$ref.json
-          done
       - name: Corpus
         run: |
-          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress real lengths layouts"; fi
+          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress lengths layouts"; fi
           for s in $sets; do python3 tests/gen_samples.py out/samples --set $s 2> /dev/null; done
       - name: Harness, every encoder
         run: |
@@ -425,58 +417,10 @@ jobs:
             out/harness/report.md
             out/harness/results.json
             out/harness/gate.txt
-            out/refs/*.json
-
-  long-stream:
-    name: Two-hour 7.1 stream
-    if: github.event_name == 'workflow_dispatch' && inputs.long
-    needs: [rust-linux, ffmpeg, candidates]
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            tools/thdcheck -> target
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: pip install -q numpy
-      - uses: actions/cache/restore@v4
-        with:
-          path: build/ffmpeg-linux/install
-          key: ${{ needs.ffmpeg.outputs.key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
-        with:
-          path: build/candidates/tools/bin
-          key: candidates-${{ runner.os }}-${{ hashFiles('scripts/build-candidates.sh') }}
-          fail-on-cache-miss: true
-      - name: Build thdenc and thdcheck
-        run: |
-          cargo build --release -p thdenc-cli
-          cargo build --release --manifest-path tools/thdcheck/Cargo.toml
-      - name: Encode and check
-        run: |
-          eval "$(scripts/build-candidates.sh --env)"
-          mkdir -p out/long
-          python3 tests/gen_samples.py out/samples --set real 2> /dev/null
-          scripts/long-stream.sh out/samples out/long 120 | tee out/long/summary.txt
-          { echo '## Two-hour 7.1 stream'; echo '```'; cat out/long/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: long-stream-report
-          path: |
-            out/long/*.txt
-            out/long/*.json
 
   soak:
     name: Soak (random input, 30 minutes)
-    if: github.event_name == 'workflow_dispatch' && (inputs.long || inputs.soak)
+    if: github.event_name == 'workflow_dispatch' && inputs.soak
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

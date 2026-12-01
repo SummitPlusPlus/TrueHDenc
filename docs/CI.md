@@ -75,3 +75,30 @@ whole minute, Windows counted twice), 2,190 of them on 2026-12-01:
 Half the runs were cancelled by a newer push; most of their minutes are in
 the table too. If the repository is ever private again, the harness and the
 Windows jobs are the ones to move behind a label or "Run workflow".
+
+## Disc clips: not in CI
+
+The clips in `tests/reference/` are excerpts of Chris's own discs. Since the
+repository is public they are not in git, nor in its history (Chris,
+2026-12-01; he chose to drop them from CI rather than keep a private copy CI
+could fetch). Their copy is in the project's shared files under
+`reference-clips/`; in a cloud session `scripts/get-reference-clips.sh`
+copies them in and checks the SHA-256 list in `tests/reference/README.md`.
+
+CI sets `DTS2TRUEHD_NO_CLIPS=1`. What that leaves out of CI, and so has to
+run in a session (with the clips copied in) before a pull request that could
+affect it is merged:
+
+| Check | How to run it in a session |
+|---|---|
+| The checker's clip tests: Dolby's 7.1 and Atmos references pass clean, and every damage test built on them | `cargo test --release --manifest-path tools/thdcheck/Cargo.toml` (without `DTS2TRUEHD_NO_CLIPS`) |
+| The harness's real-audio set (26 cases from the Dolby TrueHD, DTS-HD MA and DTS:X clips, including the size gate on Dolby's 7.1); the Windows same-bytes check used them too, so run `scripts/same-bytes.py` on them with the Linux build at least | `tests/gen_samples.py out/samples --set real`, then `tests/harness.py` and `tests/gate.py` as in the workflow |
+| Both Dolby references through every strict check of the harness | the loop of the old "Dolby references pass every check" step: `ffmpeg -i tests/reference/<ref>.mka -map 0:a:0 -c copy -f truehd`, then `tests/harness.py --check-stream` |
+| The two-hour 7.1 stream (gate of encoder step 6) | `scripts/long-stream.sh out/samples out/long 120` after the real set |
+
+Paste the summary lines into the pull request. A test that needs a clip
+checks `clips_present()` (Rust) or whether the clip exists (Python) and
+skips only when `DTS2TRUEHD_NO_CLIPS=1`; anywhere else a missing clip is an
+error, so a session can't skip them by accident. Jobs that decode a clip on
+Windows (the tools' PCM check, the app engine) follow the same rule; their
+Windows half has no session equivalent and is lost, which Chris accepted.
