@@ -29,6 +29,13 @@ The project's open work. Tick an item off in the same PR that finishes it.
       Then drop the unused renderers from the build (smaller exe).
 - [ ] Settings (step B1/B3): the accent colour is read when the window opens; a
       changed Windows accent shows after a restart (Slint 1.19 limit).
+- [x] App step A2 (2026-12-01): `ffmpeg.exe`, `ffprobe.exe` (our build) and
+      `mkvmerge.exe` (official, pinned) for Windows as the CI artifact
+      `tools-windows-x64-<sha>`; findings in `docs/research/a2-windows-tools.md`.
+- [ ] When MKVToolNix releases a new version: move `scripts/fetch-mkvmerge-windows.sh`
+      to it (pin the new SHA-256 after checking it) and recheck the 2 ms DTS
+      timestamp shift (`docs/research/a2-windows-tools.md` §4).
+- [ ] Release zip (C1): carry the licence and README files of the tools folder.
 
 ## Encoder (part 1)
 

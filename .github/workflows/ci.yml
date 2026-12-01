@@ -137,7 +137,7 @@ jobs:
         run: cargo test --workspace --exclude dts2truehd --release
       - name: Checker tests (needs ffmpeg for the references)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg mkvtoolnix > /dev/null
           cargo test --release --manifest-path tools/thdcheck/Cargo.toml
 
   same-bytes-linux:
@@ -328,7 +328,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: key
-        run: echo "key=ffmpeg-${{ runner.os }}-$(git ls-tree HEAD ffmpeg | cut -c13-52)-${{ hashFiles('scripts/build-ffmpeg-linux.sh', 'patches/**') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=ffmpeg-${{ runner.os }}-$(git ls-tree HEAD ffmpeg | cut -c13-52)-${{ hashFiles('scripts/build-ffmpeg-linux.sh', 'scripts/ffmpeg-config.sh', 'patches/**') }}" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache@v4
         with:
@@ -337,9 +337,143 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         name: Build
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq nasm > /dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq nasm zlib1g-dev > /dev/null
           git submodule update --init --depth 1 ffmpeg
-          EXTRA_CONFIGURE="--enable-muxer=spdif" scripts/build-ffmpeg-linux.sh
+          scripts/build-ffmpeg-linux.sh
+
+  # The tools the app ships (docs/APP-PLAN.md, step A2), as one folder in the
+  # artifact tools-windows-x64-<sha>: ffmpeg.exe and ffprobe.exe cross-built
+  # here with mingw-w64 (static, LGPL only, same configure options and patches
+  # as the Linux build), and mkvmerge.exe from the pinned official MKVToolNix
+  # release. Checked on a Windows runner by ffmpeg-windows-check. Also makes
+  # the film-like test file and the Linux build's fingerprints for that check.
+  ffmpeg-windows:
+    name: Tools for Windows (FFmpeg cross-build, mkvmerge)
+    needs: [rust-linux, ffmpeg]
+    if: needs.rust-linux.outputs.tools == 'true' || needs.rust-linux.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=ffmpeg-windows-$(git ls-tree HEAD ffmpeg | cut -c13-52)-${{ hashFiles('scripts/build-ffmpeg-windows.sh', 'scripts/ffmpeg-config.sh', 'patches/**') }}" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: build/ffmpeg-windows/package
+          key: ${{ steps.key.outputs.key }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm gcc-mingw-w64-x86-64-posix libz-mingw-w64-dev > /dev/null
+          git submodule update --init --depth 1 ffmpeg
+          scripts/build-ffmpeg-windows.sh
+      - name: mkvmerge
+        run: |
+          mkdir -p out/tools
+          cp build/ffmpeg-windows/package/* out/tools/
+          scripts/fetch-mkvmerge-windows.sh out/tools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tools-windows-x64-${{ github.sha }}
+          path: out/tools/*
+          retention-days: 30
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/ffmpeg-linux/install
+          key: ${{ needs.ffmpeg.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Test film and the Linux build's fingerprints
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg mkvtoolnix > /dev/null
+          mkdir -p out/ffmpeg-check
+          python3 scripts/ffmpeg-check.py make-test-mkv out/ffmpeg-check/test-film.mkv --ffmpeg /usr/bin/ffmpeg
+          # The disc clips only where they exist (not in the public repository or with
+          # DTS2TRUEHD_NO_CLIPS=1); the test film then has generated audio instead.
+          clips=()
+          if [ "${DTS2TRUEHD_NO_CLIPS:-}" != 1 ] && [ -e tests/reference/sample_7.1_DTS-HD-MA.mka ]; then
+            clips=(tests/reference/*.mka tests/reference/*.ac3)
+          fi
+          python3 scripts/ffmpeg-check.py fingerprint out/ffmpeg-check/linux.json --bin build/ffmpeg-linux/install/bin \
+            "${clips[@]}" out/ffmpeg-check/test-film.mkv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-check-linux
+          path: |
+            out/ffmpeg-check/test-film.mkv
+            out/ffmpeg-check/linux.json
+          retention-days: 3
+
+  ffmpeg-windows-check:
+    name: Tools for Windows (same PCM, files kept intact)
+    needs: [rust-linux, ffmpeg-windows]
+    if: needs.rust-linux.outputs.tools == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"   # file names with non-ASCII characters in the output
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: tools-windows-x64-${{ github.sha }}
+          path: out/tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-check-linux
+          path: out/ffmpeg-check
+      - name: The programs start, with nothing but their own folder
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Windows\system32;C:\Windows"
+          out/tools/ffmpeg.exe -hide_banner -version
+          if ($LASTEXITCODE) { exit 1 }
+          out/tools/ffprobe.exe -hide_banner -version | Select-Object -First 1
+          if ($LASTEXITCODE) { exit 1 }
+          out/tools/mkvmerge.exe --version
+          if ($LASTEXITCODE) { exit 1 }
+          Get-AuthenticodeSignature out/tools/mkvmerge.exe | Format-List Status, StatusMessage, @{n="Signer";e={$_.SignerCertificate.Subject}}
+      - name: Every reference clip decodes to the Linux build's PCM
+        shell: pwsh
+        run: |
+          $clips = @()
+          if ($env:DTS2TRUEHD_NO_CLIPS -ne "1" -and (Test-Path tests/reference/sample_7.1_DTS-HD-MA.mka)) {
+            $clips = @(Get-ChildItem tests/reference -Include *.mka, *.ac3 -Name | ForEach-Object { "tests/reference/$_" })
+          }
+          $files = $clips + "out/ffmpeg-check/test-film.mkv"
+          python scripts/ffmpeg-check.py fingerprint out/ffmpeg-check/windows.json --bin out/tools @files
+          python scripts/ffmpeg-check.py compare out/ffmpeg-check/linux.json out/ffmpeg-check/windows.json | Tee-Object out/ffmpeg-check/compare.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Files open from long paths and non-ASCII names
+        shell: pwsh
+        run: |
+          python scripts/ffmpeg-check.py paths "$env:RUNNER_TEMP/paths" --bin out/tools out/ffmpeg-check/test-film.mkv | Tee-Object out/ffmpeg-check/paths.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: mkvmerge adds a track and keeps everything else
+        shell: pwsh
+        run: |
+          $files = @("out/ffmpeg-check/test-film.mkv")
+          if ($env:DTS2TRUEHD_NO_CLIPS -ne "1" -and (Test-Path tests/reference/sample_7.1_DTS-HD-MA.mka)) {
+            $files += "tests/reference/sample_7.1_DTS-HD-MA.mka", "tests/reference/sample_7.1_TrueHD.mka"
+          }
+          foreach ($f in $files) {
+            python scripts/ffmpeg-check.py mux "$env:RUNNER_TEMP/mux" --bin out/tools --mkvmerge out/tools/mkvmerge.exe $f | Tee-Object -Append out/ffmpeg-check/mux.txt
+            if ($LASTEXITCODE) { exit 1 }
+          }
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## Tools for Windows`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          & {
+            foreach ($f in "compare.txt", "paths.txt", "mux.txt") {
+              if (Test-Path "out/ffmpeg-check/$f") { '```'; Get-Content "out/ffmpeg-check/$f"; '```' }
+            }
+          } | Out-File -Append $env:GITHUB_STEP_SUMMARY
 
   candidates:
     name: Comparison encoders and decoders
