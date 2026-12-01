@@ -241,15 +241,5 @@ GO phase 3 ─ C1 ─ real-movie Arc test ─ app-v0.1.0
 | Step | Thread | Estimate | Real time | Notes |
 |---|---|---|---|---|
 | A1 | "Build app phase 1" (2026-12-01) | 60 to 90 min | about 60 min, plus 22 min CI | PR #22. Explorer drop through the winit hook, no Win32 fallback needed; accent from Slint's Fluent palette; Skia as the default renderer, not yet measured on a real PC: CI's Windows runner has no screen (`docs/research/app-a1-skeleton.md`). |
-| A3 | "Build the conversion engine" (2026-12-01) | 150 to 240 min | about 75 min of work, plus CI waits | PR #23. mkvmerge writes the new file (FFmpeg lost IETF language tags, chapter languages and a global tag); 8 end-to-end tests on Linux and on Windows with the shipped tools; the remux fixture is fully generated (`docs/research/app-engine.md`). |
-
-- **A2, 2026-12-01** (PR #21): `ffmpeg.exe` and `ffprobe.exe` cross-built in
-  CI (static, LGPL only, only Windows' own DLLs), configure options shared
-  with the Linux build; `mkvmerge.exe` added (official MKVToolNix 102.0,
-  SHA-256 pinned), because the engine writes with mkvmerge. Gate met on the
-  Windows runner: every reference clip decodes to the Linux build's PCM; the
-  film-like test file reads the same from long and non-ASCII paths, and
-  mkvmerge adding a FLAC track keeps every other stream intact (copying with
-  FFmpeg is no longer what the app does, so the gate's copy check runs on
-  mkvmerge). Findings: `docs/research/a2-windows-tools.md`. Estimate 45 to 90
-  min; real time TIME_PLACEHOLDER.
+| A2 | "Build our FFmpeg for Windows" (2026-12-01) | 45 to 90 min | about 95 min, plus about 75 min waiting on CI (one CI stop for billing) | PR #25 (first #21, closed by the history rewrite). `ffmpeg.exe`/`ffprobe.exe` cross-built (static, LGPL only, only Windows' own DLLs), configure options shared with Linux; `mkvmerge.exe` official 102.0, SHA-256 pinned, because the engine writes with mkvmerge. Gate met on the Windows runner: same PCM as Linux on every reference clip, long and non-ASCII paths, mkvmerge keeps every stream (the copy check runs on mkvmerge, as the app no longer copies with FFmpeg). `docs/research/a2-windows-tools.md` |
+| A3 | "Build the conversion engine" (2026-12-01) | 150 to 240 min | about 75 min of work, plus CI waits | PR #26 (first #23, closed by the history rewrite). mkvmerge writes the new file (FFmpeg lost IETF language tags, chapter languages and a global tag); 8 end-to-end tests on Linux and on Windows with the shipped tools; the remux fixture is fully generated (`docs/research/app-engine.md`). |
