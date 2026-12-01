@@ -205,15 +205,28 @@ the timing field and the marker correct.
   frames, early refusal, header patches) and the conformance tests, where
   every stream now has to PASS with no warning (the exemption for
   `timing.peak-mismatch` is gone).
-- **Two-hour stream** (`scripts/long-stream.sh`, CI job "Two-hour 7.1
-  stream"): see the step log in `docs/ENCODER-PLAN.md` for the run.
+- **Two-hour stream** (`scripts/long-stream.sh`, CI run 46604557046 on a
+  2-core runner): 120 min of the three real 7.1 clips in turn, 8,640,000
+  units, 3,051,759,394 bytes, encoded in 1,246 s (5.8 × real time).
+  `thdcheck` PASS with no warning, all 8,639,999 units with a successor on
+  Dolby's schedule, 1,444,478 held back, peak 1940 (5.820 Mbit/s), longest
+  delay 3,354 samples (69.9 ms), FIFO 16,338 / 39,670 / 51,588 bytes (2ch /
+  6ch / 8ch; Dolby's 7.1 reference 3,594 / 8,484 / 11,464). `truehdd verify`
+  conformant with no diagnostic, the same FIFO figures. FFmpeg's MAT packer:
+  no warning. FFmpeg n9.1 decodes the eight channels to the PCM that went in
+  (MD5 e5b93e27…).
 - **Local corpus** (stress, real, lengths; 82 cases with FFmpeg 6.1.1):
   76 pass. Two failures were the MAT packer's "unusual frame timing" on
   41-frame streams, fixed by the two-frame floor. The other four are 1- to
   653-frame noise streams that the local ffprobe 6.1.1 does not recognise at
   all; the same streams from the step 5 encoder are not recognised either,
   so this is the old ffprobe, not the schedule. CI's FFmpeg n9.1 decides.
-- **CI corpus** with FFmpeg n9.1: see the step log.
+- **Whole corpus in CI** (same run, FFmpeg n9.1, `tests/gate.py` with no
+  warning accepted): 208 of 208 mono, stereo, 5.1 and 7.1 cases meet the
+  gate, including every short noise stream. Refused as they must be: noise
+  above 18 Mbit/s (5.1 at 176.4 and 192 kHz, 7.1 at 96 kHz) and 7.1 above
+  96 kHz. 7.1 noise at 88.2 kHz (16.9 Mbit/s), refused since step 4, is now
+  encoded. Sizes unchanged from step 5 (0.904 × Dolby's own stream).
 
 ## 9. Carried into the next steps
 
