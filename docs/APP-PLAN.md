@@ -1,7 +1,11 @@
 # Build plan: the Windows app
 
-Status: phase 1 released by Chris on 2026-12-01. Step A3 (conversion engine)
-done: `app-core/`, `docs/research/app-engine.md`. The new file is written by
+Status: written 2026-12-01. **Phase 1 released by Chris on 2026-12-01**
+(GO with his answers to section 6: full bit-for-bit check on by default; Add
+FLAC / Add TrueHD disabled on AC-3, DD+ and DD+ Atmos tracks; a portable zip,
+fully self-contained, with settings in a folder next to the exe). Phases 2 and
+3 wait for their own GO. Step log at the end of this file. Step A3 (conversion engine) done:
+`app-core/`, `docs/research/app-engine.md`. The new file is written by
 **mkvmerge**, not FFmpeg (section 2, "Remuxing fidelity").
 
 The encoder is finished (`docs/ENCODER-PLAN.md`, steps 0 to 8 merged, Arc test 3
@@ -233,6 +237,11 @@ GO phase 3 ─ C1 ─ real-movie Arc test ─ app-v0.1.0
    are needed now; the check runs on your PC, nothing is uploaded.
 
 ## 7. Step log
+
+| Step | Thread | Estimate | Real time | Notes |
+|---|---|---|---|---|
+| A1 | "Build app phase 1" (2026-12-01) | 60 to 90 min | about 60 min, plus 22 min CI | PR #22. Explorer drop through the winit hook, no Win32 fallback needed; accent from Slint's Fluent palette; Skia as the default renderer, not yet measured on a real PC: CI's Windows runner has no screen (`docs/research/app-a1-skeleton.md`). |
+| A3 | "Build the conversion engine" (2026-12-01) | 150 to 240 min | about 75 min of work, plus CI waits | PR #23. mkvmerge writes the new file (FFmpeg lost IETF language tags, chapter languages and a global tag); 8 end-to-end tests on Linux and on Windows with the shipped tools; the remux fixture is fully generated (`docs/research/app-engine.md`). |
 
 - **A2, 2026-12-01** (PR #21): `ffmpeg.exe` and `ffprobe.exe` cross-built in
   CI (static, LGPL only, only Windows' own DLLs), configure options shared

@@ -8,14 +8,29 @@ The project's open work. Tick an item off in the same PR that finishes it.
       https://claude.ai/artifact/Ha4uhBH2R5dCT14fQNoCQW
       (UI text and its sources: `/mnt/project-files/mockup/text-pass.md` in the project files).
       Approved by Chris on 2026-11-30. Build plan (steps, gates, estimates, a movie
-      recipe to try before the app exists): `docs/APP-PLAN.md`. Phase 1 released by
-      Chris 2026-12-01. Step A3 (conversion engine `app-core` and the test command
+      recipe to try before the app exists): `docs/APP-PLAN.md`. Phase 1 (A1 to A3)
+      released by Chris 2026-12-01; phases 2 and 3 wait for their own GO.
+      Step A1 (window, file list, Explorer drag and drop, portable settings,
+      Windows CI) done: `docs/research/app-a1-skeleton.md`.
+      Step A3 (conversion engine `app-core` and the test command
       `dts2truehd-cli`) done: `docs/research/app-engine.md`.
 - [x] Decide the UI toolkit: **Slint** (Chris, 2026-11-30, no test app first).
-- [ ] With Slint, accept files dropped from Explorer through the `unstable-winit-030`
+- [x] With Slint, accept files dropped from Explorer through the `unstable-winit-030`
       feature and `WinitWindowAccessor::on_winit_window_event` (winit's dropped and
-      hovered file events). Slint doesn't expose these itself yet, so prove this early
-      in the app build. Show "About Slint" in the About dialog (royalty-free license).
+      hovered file events). Show "About Slint" in the About dialog (royalty-free
+      license). Done in step A1, no Win32 fallback needed
+      (`docs/research/app-a1-skeleton.md` §1).
+- [ ] Step B1/B2: confirm the drop overlay's text for a drag with no MKV file in it
+      ("Only MKV files can be added", not in the mockup), draw the About window
+      (A1 has a plain one), and decide whether the Name column sorts (the mockup shows
+      a sort arrow; A1 keeps the order files were added in, which is the queue order).
+- [ ] Measure Slint's renderers on a real Windows PC (start time, text sharpness):
+      the app uses Skia untested (CI's runner has no screen, so it can't tell;
+      `docs/research/app-a1-skeleton.md` §5). Only from a zip Chris runs himself
+      if he wants to (`SLINT_BACKEND=winit-femtovg` switches); never on his PC for us.
+      Then drop the unused renderers from the build (smaller exe).
+- [ ] Settings (step B1/B3): the accent colour is read when the window opens; a
+      changed Windows accent shows after a restart (Slint 1.19 limit).
 - [x] App step A2 (2026-12-01): `ffmpeg.exe`, `ffprobe.exe` (our build) and
       `mkvmerge.exe` (official, pinned) for Windows as the CI artifact
       `tools-windows-x64-<sha>`; findings in `docs/research/a2-windows-tools.md`.
@@ -119,6 +134,16 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [x] Decide where long runs go: GitHub Actions from a pushed branch (Chris, 2026-11-30).
       `.github/workflows/ci.yml` runs Rust tests on Linux, a Windows build check and the
       harness; "Run workflow" with full=true runs the whole corpus.
+- [x] Actions minutes ran out on 2026-12-01 (2,000 a month while private, about 2,540 used
+      in two days). The repository is public since then, so runners are free. CI now skips
+      docs-only changes and runs only the jobs whose files a pull request changed; rules
+      and the measured cost per job in `docs/CI.md`.
+- [x] Disc clips out of the public repository (Chris, 2026-12-01: move them out, rewrite
+      the history, drop clip tests from CI). They live in the project files under
+      `reference-clips/`; `scripts/get-reference-clips.sh` copies them in. What CI no longer
+      checks and threads run in a session instead: `docs/CI.md`.
+- [ ] Chris: ask GitHub Support to purge the clips from the old pull request refs and
+      cached views after the history rewrite (only the owner can; `docs/CI.md`).
 - [ ] Report to truehdd: `decode` keeps the end-of-stream padding when the last access unit
       carries a restart header (`docs/research/step1-bitstream-core.md`, section 6).
 - [ ] Build the app and `thdenc.exe` in CI and publish releases as a zip (encoder step 8).

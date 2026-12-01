@@ -21,6 +21,31 @@ fn repo(path: &str) -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(path).to_string_lossy().into_owned()
 }
 
+/// The disc clips are not in the repository (they are excerpts of Chris's
+/// discs): `scripts/get-reference-clips.sh` copies them into `tests/reference/`.
+/// CI has no copy and sets `DTS2TRUEHD_NO_CLIPS=1`, which skips the tests
+/// that need one; anywhere else a missing clip is an error.
+fn clips_present() -> bool {
+    if std::path::Path::new(&repo("tests/reference/sample_7.1_TrueHD.mka")).exists() {
+        return true;
+    }
+    assert!(
+        std::env::var("DTS2TRUEHD_NO_CLIPS").as_deref() == Ok("1"),
+        "tests/reference/ has no disc clips: run scripts/get-reference-clips.sh, or set DTS2TRUEHD_NO_CLIPS=1 to skip these tests"
+    );
+    false
+}
+
+/// Returns from the test when the disc clips are missing (and allowed to be).
+macro_rules! need_clips {
+    () => {
+        if !clips_present() {
+            eprintln!("skipped: no disc clips in tests/reference/ (DTS2TRUEHD_NO_CLIPS=1)");
+            return;
+        }
+    };
+}
+
 fn reference(name: &str) -> Vec<u8> {
     let path = repo(&format!("tests/reference/{name}"));
     input::load(&path, &input::default_ffmpeg(), 0)
@@ -107,6 +132,7 @@ fn assert_clean(rep: &Report, what: &str) {
 
 #[test]
 fn dolby_7_1_reference_passes_clean() {
+    need_clips!();
     let rep = run(dolby71());
     assert_clean(&rep, "sample_7.1_TrueHD.mka");
     let text = rep.to_text("ref");
@@ -130,6 +156,7 @@ fn dolby_7_1_reference_passes_clean() {
 
 #[test]
 fn dolby_atmos_reference_passes_clean() {
+    need_clips!();
     let rep = run(&reference("sample_7.1_MLP_FBA_TrueHD_Atmos.mka"));
     assert_clean(&rep, "sample_7.1_MLP_FBA_TrueHD_Atmos.mka");
     let text = rep.to_text("ref");
@@ -190,6 +217,7 @@ fn end_of_stream_padding_is_not_output() {
 
 #[test]
 fn dolby_stream_announced_as_0x3c_fails_on_its_layout() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     for (off, len) in units(&d) {
         let unit = &mut d[off..off + len];
@@ -208,11 +236,13 @@ fn dolby_stream_announced_as_0x3c_fails_on_its_layout() {
 
 #[test]
 fn undamaged_head_of_the_reference_passes_clean() {
+    need_clips!();
     assert_clean(&run(&dolby71_head(1024)), "first 1024 access units");
 }
 
 #[test]
 fn damaged_major_sync_is_a_crc_error() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     d[4 + 22] ^= 0x01; // inside channel_meaning
     let rep = run(&d);
@@ -221,6 +251,7 @@ fn damaged_major_sync_is_a_crc_error() {
 
 #[test]
 fn damaged_check_nibble_is_reported() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     let (off, _) = units(&d)[5];
     d[off] ^= 0x10;
@@ -229,6 +260,7 @@ fn damaged_check_nibble_is_reported() {
 
 #[test]
 fn flipped_audio_bit_fails_parity_and_lossless_check() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     let (off, len) = units(&d)[10];
     let start = segments_start(&d[off..off + len], 3);
@@ -240,6 +272,7 @@ fn flipped_audio_bit_fails_parity_and_lossless_check() {
 
 #[test]
 fn wrong_restart_sync_word_is_reported() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     let (off, len) = units(&d)[0];
     let start = segments_start(&d[off..off + len], 3);
@@ -253,6 +286,7 @@ fn wrong_restart_sync_word_is_reported() {
 
 #[test]
 fn understated_peak_data_rate_is_an_error() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     for (off, len) in units(&d) {
         let unit = &mut d[off..off + len];
@@ -269,6 +303,7 @@ fn understated_peak_data_rate_is_an_error() {
 
 #[test]
 fn moved_input_timing_leaves_dolbys_schedule() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     let (off, len) = units(&d)[500];
     let unit = &mut d[off..off + len];
@@ -283,6 +318,7 @@ fn moved_input_timing_leaves_dolbys_schedule() {
 
 #[test]
 fn truncated_stream_is_a_length_error() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     d.truncate(d.len() - 7);
     assert_eq!(errors(&run(&d)), ["au.length"]);
@@ -290,6 +326,7 @@ fn truncated_stream_is_a_length_error() {
 
 #[test]
 fn repeated_access_unit_breaks_timing_and_decode() {
+    need_clips!();
     let mut d = dolby71_head(1024);
     let (off, len) = units(&d)[300];
     let copy = d[off..off + len].to_vec();
@@ -301,6 +338,7 @@ fn repeated_access_unit_breaks_timing_and_decode() {
 /// Whatever is wrong with a stream, the checker has to report it, not crash.
 #[test]
 fn random_damage_never_panics() {
+    need_clips!();
     let rounds: usize = std::env::var("THDCHECK_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
     let sources = [
         dolby71_head(160),

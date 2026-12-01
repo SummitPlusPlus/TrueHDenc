@@ -1,34 +1,44 @@
-# Encoder test bench (docs/ENCODER-PLAN.md, step 0).
+# Encoder test bench (docs/ENCODER-PLAN.md, step 0). docs/CI.md has the
+# rules: what runs when, and what each job costs.
 #
-# Every pull request (and pushes to main): Rust tests on Linux; the Windows
+# Every pull request (and pushes to main): Rust tests on Linux; on a pull
+# request the jobs below only run when their files changed (job "Rust
+# (Linux)" works that out). Nothing runs for changes to docs alone. The
+# Windows app's checks, build and zip (job "App (Windows)"); the Windows
 # build, zipped as thdenc-windows-x64 (a release on a thdenc-v* tag), which
 # must write the same bytes as the Linux build on the corpus (step 8); and
-# the harness on the quick sets (stress, real audio, awkward lengths) with every
-# encoder, plus both Dolby references through all strict checks. tests/gate.py
-# then fails the run if a case of our own encoder misses its gate.
-# "Run workflow" with full=true runs the whole corpus (phase 1's 320 cases and
-# the new ones) and compares the verdicts with the phase 1 baseline; with
-# long=true it also encodes and checks a two-hour 7.1 stream
-# (scripts/long-stream.sh, the long-stream gate of encoder step 6) and soaks
-# the encoder with random layouts, rates and input for 30 minutes (step 7;
-# soak=true runs that alone).
+# the harness on the quick sets (stress, awkward lengths, layouts) with every
+# encoder. tests/gate.py then fails the run if a case of our own encoder
+# misses its gate.
+# "Run workflow" with full=true runs the whole corpus and compares the verdicts
+# with the phase 1 baseline; soak=true soaks the encoder with random layouts,
+# rates and input for 30 minutes (step 7).
+#
+# No disc clips in CI (Chris, 2026-12-01): they are excerpts of his discs and
+# the repository is public. Everything that needs them (the real-audio set,
+# the Dolby references through every strict check, the checker's clip tests,
+# the two-hour stream of step 6) runs in a cloud session after
+# scripts/get-reference-clips.sh; docs/CI.md lists it. DTS2TRUEHD_NO_CLIPS=1
+# lets tests that need a clip skip instead of fail.
 name: CI
 
-# Not on every push to a work branch: the repository is private, so runs use
-# Actions minutes (Chris, 2026-11-30). Open a pull request or use "Run workflow".
+# Not on every push to a work branch (a pull request runs it, so a push
+# would only run it twice), and nothing for changes to docs alone.
 on:
   push:
     branches: [main]
     tags: ["thdenc-v*"]
+    paths: &code
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "docs/research/baseline-*/**"   # the harness reads the baseline
   pull_request:
+    paths: *code
   workflow_dispatch:
     inputs:
       full:
         description: "Run the whole harness corpus (about 1,400 encodes)"
-        type: boolean
-        default: false
-      long:
-        description: "Encode and check a two-hour 7.1 stream (about 30 minutes), and soak"
         type: boolean
         default: false
       soak:
@@ -42,16 +52,72 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  DTS2TRUEHD_NO_CLIPS: "1"
 
 permissions:
   contents: read
 
 jobs:
+  # Also the switchboard: its outputs say which groups of jobs the change
+  # needs. On a push, a tag or "Run workflow" every group runs.
   rust-linux:
     name: Rust (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read   # paths-filter lists the pull request's files
+    outputs:
+      encoder: ${{ steps.groups.outputs.encoder }}
+      app: ${{ steps.groups.outputs.app }}
+      tools: ${{ steps.groups.outputs.tools }}
     steps:
       - uses: actions/checkout@v4
+      - id: changes
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          # encoder: what thdenc's bytes, its Windows build or the harness
+          # depend on. thdenc has no crates.io dependencies, so Cargo.lock is
+          # left out; for a change to [profile] in Cargo.toml use "Run workflow".
+          filters: |
+            encoder:
+              - "encoder/**"
+              - "tools/thdcheck/**"
+              - "tests/*.py"
+              - "tests/reference/**"
+              - "scripts/same-bytes.py"
+              - "scripts/build-candidates.sh"
+              - "scripts/build-ffmpeg-linux.sh"
+              - "scripts/ffmpeg-config.sh"
+              - "patches/**"
+              - "ffmpeg"
+              - "rust-toolchain*"
+              - "docs/research/baseline-*/**"
+              - ".github/workflows/ci.yml"
+            app:
+              - "app/**"
+              - "app-core/**"
+              - "tests/remux/**"
+              - "Cargo.lock"
+              - "Cargo.toml"
+              - "rust-toolchain*"
+              - ".github/workflows/ci.yml"
+            tools:
+              - "ffmpeg"
+              - "patches/**"
+              - "scripts/*ffmpeg*"
+              - "scripts/fetch-mkvmerge-windows.sh"
+              - ".github/workflows/ci.yml"
+      - id: groups
+        env:
+          PR: ${{ github.event_name == 'pull_request' }}
+          ENCODER: ${{ steps.changes.outputs.encoder }}
+          APP: ${{ steps.changes.outputs.app }}
+          TOOLS: ${{ steps.changes.outputs.tools }}
+        run: |
+          if [ "$PR" != true ]; then ENCODER=true APP=true TOOLS=true; fi
+          { echo "encoder=${ENCODER:-false}"; echo "app=${APP:-false}"; echo "tools=${TOOLS:-false}"; } | tee -a "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -65,9 +131,10 @@ jobs:
           cargo fmt --all --check
           cargo fmt --all --check --manifest-path tools/thdcheck/Cargo.toml
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # The app (Slint) is checked on Windows, in the App job.
+        run: cargo clippy --workspace --exclude dts2truehd --all-targets -- -D warnings
       - name: Encoder tests
-        run: cargo test --workspace --release
+        run: cargo test --workspace --exclude dts2truehd --release
       - name: Checker tests (needs ffmpeg for the references)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg mkvtoolnix > /dev/null
@@ -75,8 +142,10 @@ jobs:
 
   same-bytes-linux:
     name: Same bytes (Linux half)
-    needs: [ffmpeg]
+    needs: [rust-linux, ffmpeg]
+    if: needs.rust-linux.outputs.encoder == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       corpus: ${{ steps.key.outputs.corpus }}
     steps:
@@ -97,7 +166,7 @@ jobs:
       # a private repository; the cache does not). Same inputs, same key.
       - id: key
         run: |
-          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress real lengths layouts"; fi
+          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress lengths layouts"; fi
           echo "sets=$sets" >> "$GITHUB_OUTPUT"
           echo "corpus=corpus-${{ hashFiles('tests/gen_samples.py', 'tests/reference/**') }}-${{ needs.ffmpeg.outputs.key }}-$(echo $sets | tr ' ' '-')" >> "$GITHUB_OUTPUT"
       - id: cache
@@ -121,6 +190,7 @@ jobs:
     name: Windows build
     needs: [same-bytes-linux]
     runs-on: windows-latest
+    timeout-minutes: 40
     permissions:
       contents: write   # the release on a thdenc-v* tag
     steps:
@@ -133,11 +203,11 @@ jobs:
             tools/thdcheck -> target
       - name: Build encoder and checker
         run: |
-          cargo build --workspace --release
+          cargo build --workspace --exclude dts2truehd --release
           cargo build --release --manifest-path tools/thdcheck/Cargo.toml
       - name: Unit tests (no ffmpeg needed)
         run: |
-          cargo test --workspace --release
+          cargo test --workspace --exclude dts2truehd --release
           cargo test --release --manifest-path tools/thdcheck/Cargo.toml --lib --bins
       - name: The program starts
         run: target/release/thdenc.exe --version
@@ -183,9 +253,76 @@ jobs:
           Copy-Item $env:ZIP $zip
           gh release create "${{ github.ref_name }}" $zip --title "thdenc ${{ github.ref_name }} for Windows x64" --notes "thdenc.exe (encoder) and thdcheck.exe (strict checker), built by CI from ${{ github.sha }}. The Linux build writes the same bytes on the test corpus."
 
+  # The Windows app (docs/APP-PLAN.md, step A1): lint and tests, the release
+  # build, a start on the runner with each Slint renderer (time to the first
+  # frame and a picture of it, light and dark), and the portable zip.
+  app-windows:
+    name: App (Windows)
+    needs: [rust-linux]
+    if: needs.rust-linux.outputs.app == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app
+      - name: Clippy
+        run: cargo clippy -p dts2truehd --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test -p dts2truehd
+      - name: Build
+        run: cargo build -p dts2truehd --release
+      - name: Start with each renderer
+        shell: pwsh
+        run: |
+          $exe = "target/release/DTS2TrueHD.exe"
+          $out = New-Item -ItemType Directory -Force out/startup-check
+          $movies = New-Item -ItemType Directory -Force out/movies
+          foreach ($n in "Sicario (2015)", "Arrival (2016)", "Amélie (2001)", "Blade Runner 2049 (2017)") {
+            $f = [IO.File]::Create("$movies/$n.mkv"); $f.SetLength(3GB); $f.Close()
+          }
+          $failed = $false
+          foreach ($r in "skia", "femtovg", "software") {
+            foreach ($theme in "light", "dark") {
+              $env:SLINT_BACKEND = "winit-$r"
+              $png = "$out/$r-$theme.png"
+              $p = Start-Process $exe -ArgumentList "--startup-check", "`"$png`"", "--theme", $theme, "`"$movies`"" -PassThru -Wait
+              $json = [IO.Path]::ChangeExtension($png, "json")
+              if (Test-Path $json) { "$r $theme`: " + (Get-Content $json -Raw) } else { "$r $theme`: no frame (exit $($p.ExitCode))"; if ($r -eq "skia") { $failed = $true } }
+            }
+          }
+          if ($failed) { throw "The app didn't draw a frame with its default renderer" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-startup-check
+          path: out/startup-check
+      - name: Zip
+        shell: pwsh
+        run: |
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $name = "DTS2TrueHD-windows-x64-$sha"
+          New-Item -ItemType Directory -Force "out/$name" | Out-Null
+          Copy-Item target/release/DTS2TrueHD.exe "out/$name/"
+          (Get-Content app/README-windows.txt) -join "`r`n" | Set-Content -NoNewline "out/$name/README.txt"
+          "ZIPNAME=$name" | Out-File -Append $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIPNAME }}
+          path: out/${{ env.ZIPNAME }}/*
+
   ffmpeg:
     name: FFmpeg n9.1 (pinned)
+    needs: [rust-linux]
+    if: >-
+      needs.rust-linux.outputs.encoder == 'true' || needs.rust-linux.outputs.app == 'true' ||
+      needs.rust-linux.outputs.tools == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       key: ${{ steps.key.outputs.key }}
     steps:
@@ -322,7 +459,10 @@ jobs:
 
   candidates:
     name: Comparison encoders and decoders
+    needs: [rust-linux]
+    if: needs.rust-linux.outputs.encoder == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -336,8 +476,10 @@ jobs:
 
   harness:
     name: Harness
-    needs: [ffmpeg, candidates]
+    needs: [rust-linux, ffmpeg, candidates]
+    if: needs.rust-linux.outputs.encoder == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.full && 180 || 90 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -364,18 +506,9 @@ jobs:
         run: |
           cargo build --release -p thdenc-cli
           cargo build --release --manifest-path tools/thdcheck/Cargo.toml
-      - name: Dolby references pass every check
-        run: |
-          eval "$(scripts/build-candidates.sh --env)"
-          FF=build/ffmpeg-linux/install/bin/ffmpeg
-          mkdir -p out/refs
-          for ref in sample_7.1_TrueHD sample_7.1_MLP_FBA_TrueHD_Atmos; do
-            $FF -v error -y -i tests/reference/$ref.mka -map 0:a:0 -c copy -f truehd out/refs/$ref.thd
-            python3 tests/harness.py --check-stream out/refs/$ref.thd out/refs > out/refs/$ref.json
-          done
       - name: Corpus
         run: |
-          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress real lengths layouts"; fi
+          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress lengths layouts"; fi
           for s in $sets; do python3 tests/gen_samples.py out/samples --set $s 2> /dev/null; done
       - name: Harness, every encoder
         run: |
@@ -400,58 +533,10 @@ jobs:
             out/harness/report.md
             out/harness/results.json
             out/harness/gate.txt
-            out/refs/*.json
-
-  long-stream:
-    name: Two-hour 7.1 stream
-    if: github.event_name == 'workflow_dispatch' && inputs.long
-    needs: [ffmpeg, candidates]
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            tools/thdcheck -> target
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: pip install -q numpy
-      - uses: actions/cache/restore@v4
-        with:
-          path: build/ffmpeg-linux/install
-          key: ${{ needs.ffmpeg.outputs.key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
-        with:
-          path: build/candidates/tools/bin
-          key: candidates-${{ runner.os }}-${{ hashFiles('scripts/build-candidates.sh') }}
-          fail-on-cache-miss: true
-      - name: Build thdenc and thdcheck
-        run: |
-          cargo build --release -p thdenc-cli
-          cargo build --release --manifest-path tools/thdcheck/Cargo.toml
-      - name: Encode and check
-        run: |
-          eval "$(scripts/build-candidates.sh --env)"
-          mkdir -p out/long
-          python3 tests/gen_samples.py out/samples --set real 2> /dev/null
-          scripts/long-stream.sh out/samples out/long 120 | tee out/long/summary.txt
-          { echo '## Two-hour 7.1 stream'; echo '```'; cat out/long/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: long-stream-report
-          path: |
-            out/long/*.txt
-            out/long/*.json
 
   soak:
     name: Soak (random input, 30 minutes)
-    if: github.event_name == 'workflow_dispatch' && (inputs.long || inputs.soak)
+    if: github.event_name == 'workflow_dispatch' && inputs.soak
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -480,8 +565,10 @@ jobs:
   # packet for packet, default flags, Stop, Unicode and long paths.
   app-engine-linux:
     name: App engine (Linux)
-    needs: [ffmpeg]
+    needs: [rust-linux, ffmpeg]
+    if: needs.rust-linux.outputs.app == 'true' || needs.rust-linux.outputs.tools == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -506,8 +593,10 @@ jobs:
 
   app-engine-windows:
     name: App engine (Windows, the tools the app ships)
-    needs: [ffmpeg-windows]
+    needs: [rust-linux, ffmpeg-windows]
+    if: needs.rust-linux.outputs.app == 'true' || needs.rust-linux.outputs.tools == 'true'
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

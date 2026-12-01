@@ -309,7 +309,18 @@ def cases(which: str):
             for rate in RATES:
                 if rate != 48000:
                     yield dict(layout=lay, bits=24, rate=rate, signal="white", seconds=1.0, set="stress")
-    if which in ("real", "all"):
+    # The disc clips are not in the repository (scripts/get-reference-clips.sh
+    # copies them in). With DTS2TRUEHD_NO_CLIPS=1 (CI), "all" leaves the real
+    # set out without them.
+    have_clips = os.path.exists(os.path.join(ROOT, "tests", "reference", REAL[0][1]))
+    if which == "real" and not have_clips:
+        sys.exit("tests/reference/ has no disc clips: run scripts/get-reference-clips.sh")
+    if which == "all" and not have_clips:
+        if os.environ.get("DTS2TRUEHD_NO_CLIPS") != "1":
+            sys.exit("tests/reference/ has no disc clips: run scripts/get-reference-clips.sh, "
+                     "or set DTS2TRUEHD_NO_CLIPS=1 to leave the real set out")
+        print("no disc clips in tests/reference/: the real set is left out", file=sys.stderr)
+    if which == "real" or (which == "all" and have_clips):
         for label, clip, lay in REAL:
             yield dict(layout=lay, bits=24, rate=48000, signal=label, clip=clip, set="real")
         for label, clip, lay, pick in REAL_PICKS:
