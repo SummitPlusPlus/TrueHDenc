@@ -7,15 +7,19 @@ records every parameter and the MD5 of each channel's samples. Same arguments,
 same bytes: every random signal is seeded from the case name.
 
 Usage:
-  gen_samples.py OUTDIR [--set core|rates|lengths|long|stress|real|all] [--list]
+  gen_samples.py OUTDIR [--set core|rates|lengths|long|stress|real|layouts|all] [--list]
 
 Sets:
   core     every layout x 16/24-bit x 48 kHz x every signal (3 s)
-  rates    5.1 and 7.1 x every sample rate x noise/ident/sweep (3 s)
+  rates    5.1 and 7.1 x every sample rate x noise/ident/sweep (3 s); every
+           other layout x every rate it exists at x ident (1 s)
   lengths  7.1 and 5.1 x awkward lengths (shorter than an access unit,
            exact multiples, odd tails, several restart intervals)
   long     7.1 channel-identification and noise, 24-bit 48 kHz, 5 minutes
-  stress   mono, stereo, 5.1, 7.1: every channel at full scale and in phase
+  layouts  every layout but mono, stereo, 5.1 and 7.1 at 16-bit 44.1 kHz,
+           24-bit 48 and 96 kHz (1 s), and 7.1(wide-side), which our encoder
+           must refuse
+  stress   every layout our encoder writes: every channel at full scale and in phase
            (square, sine, noise), digital silence, silence then a full-scale
            burst, 16-bit audio in a 24-bit track, in-phase full-scale noise
            with 16 and with 23 bits (a fold then needs the output shift);
@@ -24,7 +28,7 @@ Sets:
            rate
   real     the PCM of real discs, decoded by FFmpeg from tests/reference/:
            Dolby's TrueHD 7.1, DTS-HD MA 7.1 and the DTS:X clip's 7.1 bed,
-           and mono, stereo and 5.1 cuts of them
+           and cuts of them in every other layout
            (needs $FFMPEG, default build/ffmpeg-linux/install/bin/ffmpeg)
 """
 from __future__ import annotations
@@ -50,13 +54,20 @@ LAYOUTS = {
     "4.1":       ("4.1",       0x10F, ["FL", "FR", "FC", "LFE", "BC"]),
     "5.0":       ("5.0(side)", 0x607, ["FL", "FR", "FC", "SL", "SR"]),
     "5.1":       ("5.1(side)", 0x60F, ["FL", "FR", "FC", "LFE", "SL", "SR"]),
+    "quad":      ("quad(side)", 0x603, ["FL", "FR", "SL", "SR"]),
+    "quad+lfe":  ("quad(side)+LFE", 0x60B, ["FL", "FR", "LFE", "SL", "SR"]),
+    "6.0":       ("6.0",       0x707, ["FL", "FR", "FC", "BC", "SL", "SR"]),
     "6.1":       ("6.1",       0x70F, ["FL", "FR", "FC", "LFE", "BC", "SL", "SR"]),
     "7.0":       ("7.0",       0x637, ["FL", "FR", "FC", "BL", "BR", "SL", "SR"]),
     "7.1":       ("7.1",       0x63F, ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"]),
+    # Not a layout TrueHD's channel tables give a downmix for in our encoder:
+    # it must be refused with a message (encoder step 7).
+    "7.1(wide)": ("7.1(wide-side)", 0x6CF, ["FL", "FR", "FC", "LFE", "FLC", "FRC", "SL", "SR"]),
 }
 
 # Channel identification tones (Hz); LFE gets a low tone.
 IDENT_FREQ = {"FL": 440.0, "FR": 554.37, "FC": 659.25, "LFE": 50.0, "BL": 783.99, "BR": 880.0,
+              "FLC": 493.88, "FRC": 587.33,
               "SL": 987.77, "SR": 1174.66, "BC": 1318.51}
 
 SIGNALS = ["silence", "lsb", "white", "pink", "square", "dc", "impulse", "sweep", "correlated", "tones", "ident"]
@@ -86,7 +97,26 @@ REAL_PICKS = [("dolby-truehd-lr", "sample_7.1_TrueHD.mka", "stereo", (0, 1)),
               ("dolby-truehd-51", "sample_7.1_TrueHD.mka", "5.1", (0, 1, 2, 3, 6, 7)),
               ("dts-hd-ma-51", "sample_7.1_DTS-HD-MA.mka", "5.1", (0, 1, 2, 3, 6, 7)),
               ("dtsx-bed-51", "sample_7.1_DTS-HD-MA_DTS-X.mka", "5.1", (0, 1, 2, 3, 6, 7)),
-              ("dolby-truehd-6ch", "sample_7.1_TrueHD.mka", "5.1", "downmix6")]
+              ("dolby-truehd-6ch", "sample_7.1_TrueHD.mka", "5.1", "downmix6"),
+              # Real audio for the other layouts (encoder step 7), from the
+              # DTS-HD MA clip in FFmpeg's 7.1 order (FL FR FC LFE BL BR SL
+              # SR). No clip has a back centre: the left back channel stands
+              # in for it.
+              ("dts-hd-ma-21", "sample_7.1_DTS-HD-MA.mka", "2.1", (0, 1, 3)),
+              ("dts-hd-ma-30", "sample_7.1_DTS-HD-MA.mka", "3.0", (0, 1, 2)),
+              ("dts-hd-ma-31", "sample_7.1_DTS-HD-MA.mka", "3.1", (0, 1, 2, 3)),
+              ("dts-hd-ma-40", "sample_7.1_DTS-HD-MA.mka", "4.0", (0, 1, 2, 4)),
+              ("dts-hd-ma-41", "sample_7.1_DTS-HD-MA.mka", "4.1", (0, 1, 2, 3, 4)),
+              ("dts-hd-ma-quad", "sample_7.1_DTS-HD-MA.mka", "quad", (0, 1, 6, 7)),
+              ("dts-hd-ma-quadlfe", "sample_7.1_DTS-HD-MA.mka", "quad+lfe", (0, 1, 3, 6, 7)),
+              ("dts-hd-ma-50", "sample_7.1_DTS-HD-MA.mka", "5.0", (0, 1, 2, 6, 7)),
+              ("dts-hd-ma-60", "sample_7.1_DTS-HD-MA.mka", "6.0", (0, 1, 2, 4, 6, 7)),
+              ("dts-hd-ma-61", "sample_7.1_DTS-HD-MA.mka", "6.1", (0, 1, 2, 3, 4, 6, 7)),
+              ("dts-hd-ma-70", "sample_7.1_DTS-HD-MA.mka", "7.0", (0, 1, 2, 4, 5, 6, 7)),
+              ("dtsx-bed-61", "sample_7.1_DTS-HD-MA_DTS-X.mka", "6.1", (0, 1, 2, 3, 4, 6, 7))]
+# Layouts our encoder writes (encoder step 7) besides mono, stereo, 5.1 and
+# 7.1, and one it must refuse.
+NEW_LAYOUTS = ["2.1", "3.0", "3.1", "4.0", "4.1", "quad", "quad+lfe", "5.0", "6.0", "6.1", "7.0"]
 RATES = [44100, 48000, 88200, 96000, 176400, 192000]
 
 
@@ -248,13 +278,27 @@ def cases(which: str):
             for rate in RATES:
                 for sig in ("white", "ident", "sweep"):
                     yield dict(layout=lay, bits=24, rate=rate, signal=sig, seconds=3.0, set="rates")
+    if which in ("layouts", "all"):
+        # Every layout at a CD-like, the film and a high rate, 16 and 24 bits,
+        # with the channel identification tones, noise and a sweep; and the
+        # layout that has to be refused.
+        for lay in NEW_LAYOUTS + ["7.1(wide)"]:
+            for bits, rate, sig in ((16, 44100, "ident"), (24, 48000, "white"), (24, 96000, "sweep"),
+                                    (24, 48000, "correlated")):
+                yield dict(layout=lay, bits=bits, rate=rate, signal=sig, seconds=1.0, set="layouts")
+    if which in ("rates", "all"):
+        for lay in NEW_LAYOUTS:
+            for rate in RATES:
+                if len(LAYOUTS[lay][2]) > 6 and rate > 96000:
+                    continue
+                yield dict(layout=lay, bits=24, rate=rate, signal="ident", seconds=1.0, set="rates")
     if which in ("lengths", "all"):
         for lay in ("5.1", "7.1"):
             au = au_samples(48000)
             for frames in (1, 17, au - 1, au, au + 1, au * 16, au * 16 + 13, 48000 * 2 + 13, au * 16 * 5):
                 yield dict(layout=lay, bits=24, rate=48000, signal="white", frames=frames, set="lengths")
     if which in ("stress", "all"):
-        for lay in ("mono", "stereo", "5.1", "7.1"):
+        for lay in ["mono", "stereo", "5.1", "7.1"] + NEW_LAYOUTS:
             for sig in STRESS_SIGNALS:
                 yield dict(layout=lay, bits=24, rate=48000, signal=sig, seconds=3.0, set="stress")
         au = au_samples(48000)
@@ -307,7 +351,7 @@ def case_name(c: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("outdir")
-    ap.add_argument("--set", default="core", choices=["core", "rates", "lengths", "long", "stress", "real", "all"])
+    ap.add_argument("--set", default="core", choices=["core", "rates", "lengths", "long", "stress", "real", "layouts", "all"])
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)

@@ -52,10 +52,22 @@ hold, or the script exits 1 and names the case and the reason:
     0x31EB, 0x31EB, channels 0-1, 2-5 and 6-7, and the 8-channel assignment
     L R C LFE Ls Rs Lrs Rrs.
 
+  * every other layout of three channels or more (step 7 of the plan:
+    2.1, 3.0, 3.1, 4.0, 4.1, quad, quad+lfe, 5.0, 6.0, 6.1, 7.0) carries a
+    real stereo downmix within 4 steps of the documented one, and 4.0, 4.1,
+    6.0, 6.1 and 7.0 a real middle downmix (3.0, 3.1, 5.0, 5.1, 5.0) within
+    8, and the stream is built as `Layout::shape` lays it out
+    (LAYOUT_SHAPES below). For 2.1 the stereo downmix is left and right
+    themselves, which FFmpeg's classification still calls a fold because
+    the LFE is left out, as every downmix leaves it out. Their sizes are
+    printed, not compared: FFmpeg and hz-mlp carry no downmix.
+
 A case the encoder refuses passes when it had to be refused: audio that cannot
 fit TrueHD's 18 Mbit/s even uncompressed-size-wise (full-scale noise, with
 channels x rate x bits above the limit), refused with that message, and 7.1
-above 96 kHz, which no disc format carries, refused with its own message.
+above 96 kHz, which no disc format carries, refused with its own message
+(since step 7 any layout of more than six channels), and 7.1(wide), which
+has no downmix in our encoder, refused with a message naming its channels.
 Since step 6 the decoder's buffer carries what a single access unit cannot
 (docs/research/step6-timing-and-buffers.md), so noise below the limit, such
 as 7.1 at 88.2 kHz and 24 bits (16.9 Mbit/s), must be encoded.
@@ -63,7 +75,7 @@ as 7.1 at 88.2 kHz and 24 bits (16.9 Mbit/s), must be encoded.
 The script also prints, for every set, our total size against FFmpeg's and
 against hz-mlp's (harlettizer) over the cases each of them encoded losslessly.
 
-Cases of other layouts are ignored: later steps widen --layouts.
+Cases of layouts not named in --layouts are ignored.
 """
 import argparse
 import gzip
@@ -84,6 +96,41 @@ FOLD_LIMIT_6CH = 8
 DOLBY_71 = {"num_substreams": 3, "substream_info": "0x7c",
             "arrangement8": ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"],
             "substreams": [("0x31ea", [0, 1], 1), ("0x31eb", [2, 5], 5), ("0x31eb", [6, 7], 7)]}
+# How our encoder builds every other layout of three channels or more
+# (encoder step 7, `Layout::shape` in encoder/thdenc/src/format.rs): the
+# channels in the order of the assignment bits (thd_inspect's names) and
+# where each substream's channels end. Two substreams up to six channels,
+# three like Dolby's 7.1 above that and for the back centre of 4.0 and 4.1.
+LAYOUT_SHAPES = {
+    "2.1": (["L", "R", "LFE"], [2, 3]),
+    "3.0": (["L", "R", "C"], [2, 3]),
+    "3.1": (["L", "R", "C", "LFE"], [2, 4]),
+    "4.0": (["L", "R", "C", "Cs"], [2, 3, 4]),
+    "4.1": (["L", "R", "C", "LFE", "Cs"], [2, 4, 5]),
+    "quad": (["L", "R", "Ls", "Rs"], [2, 4]),
+    "quad+lfe": (["L", "R", "LFE", "Ls", "Rs"], [2, 5]),
+    "5.0": (["L", "R", "C", "Ls", "Rs"], [2, 5]),
+    "5.1": (["L", "R", "C", "LFE", "Ls", "Rs"], [2, 6]),
+    "6.0": (["L", "R", "C", "Ls", "Rs", "Cs"], [2, 5, 6]),
+    "6.1": (["L", "R", "C", "LFE", "Ls", "Rs", "Cs"], [2, 6, 7]),
+    "7.0": (["L", "R", "C", "Ls", "Rs", "Lrs", "Rrs"], [2, 5, 7]),
+    "7.1": (DOLBY_71["arrangement8"], [2, 6, 8]),
+}
+# The middle presentation, where there is one (harness.py MIDDLE).
+MIDDLE_LAYOUTS = {"4.0", "4.1", "6.0", "6.1", "7.0", "7.1"}
+# Layouts with no downmix in our encoder that it must refuse.
+REFUSED_LAYOUTS = {"7.1(wide)"}
+
+
+def expected_shape(layout: str) -> dict | None:
+    if layout not in LAYOUT_SHAPES:
+        return None
+    labels, ends = LAYOUT_SHAPES[layout]
+    starts = [0] + ends[:-1]
+    return {"num_substreams": len(ends), "substream_info": {2: "0x3c", 3: "0x7c"}[len(ends)],
+            "arrangement8": labels,
+            "substreams": [("0x31ea" if i == 0 else "0x31eb", [a, b - 1], b - 1)
+                           for i, (a, b) in enumerate(zip(starts, ends))]}
 # The size gate of step 5: the PCM of Dolby's own 7.1 reference, the bytes of
 # Dolby's stream for it (docs/research/step0-test-bench.md, section 3) and how
 # much larger ours may be.
@@ -100,9 +147,14 @@ def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
         raw_rate = r.get("channels", 0) * r.get("rate", 0) * r.get("bits", 0)
         if "exceeds the 18 Mbit/s limit" in log and "white" in r["case"] and raw_rate > 18_000_000:
             return bad, [f"refused: {raw_rate / 1e6:.1f} Mbit/s of noise cannot fit 18 Mbit/s"]
-        if "TrueHD carries 7.1 up to 96000 Hz" in log and r["layout"] == "7.1" and r.get("rate", 0) > 96_000:
-            return bad, [f"refused: 7.1 at {r['rate']} Hz is on no disc format"]
+        if ("TrueHD carries 6.1, 7.0 and 7.1 up to 96000 Hz" in log and r.get("channels", 0) > 6
+                and r.get("rate", 0) > 96_000):
+            return bad, [f"refused: {r['layout']} at {r['rate']} Hz is on no disc format"]
+        if "is not supported (TrueHD carries mono, stereo" in log and r["layout"] in REFUSED_LAYOUTS:
+            return bad, [f"refused: {r['layout']} has no downmix in our encoder"]
         return [f"not encoded: {log.strip()[-200:]}"], notes
+    if r["layout"] in REFUSED_LAYOUTS:
+        bad.append(f"{r['layout']} was encoded, but it has to be refused")
     st = r.get("strict", {})
     pres = st.get("presentations", {})
     agree = bool(pres.get("agree")) and bool(pres.get("complete"))
@@ -112,8 +164,9 @@ def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
         bad.append(f"FFmpeg does not decode it to the source: {ff.get('why') or ff.get('complaints')}")
 
     td = r.get("truehdd_full", {})
-    # truehdd's 7.1 is in TrueHD's channel order, the source in WAVE order.
-    same = td.get("truehd_order") if r["layout"] == "7.1" else td.get("why") == "length differs"
+    # truehdd writes TrueHD's channel order (7.1, 7.0, 6.x: the side pair
+    # first), the source is in WAVE order.
+    same = td.get("truehd_order") if "truehd_order" in td else td.get("why") == "length differs"
     if not td.get("ok") and not (same and "length_mismatch" not in td):
         extra = td.get("dec_frames", 0) - td.get("src_frames", 0)
         kept = [p.get("truehdd_extra_samples") for p in pres.get("presentations", [])]
@@ -144,22 +197,28 @@ def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
     if not st.get("spdif", {}).get("ok") or st.get("spdif", {}).get("warnings"):
         bad.append("MAT packing warns")
 
-    folds = {"5.1": [("2ch", FOLD_LIMIT)], "7.1": [("2ch", FOLD_LIMIT), ("6ch", FOLD_LIMIT_6CH)]}
-    for name, limit in folds.get(r["layout"], []):
+    folds = []
+    if r.get("channels", 0) > 2:
+        folds.append(("2ch", FOLD_LIMIT))
+    if r["layout"] in MIDDLE_LAYOUTS:
+        folds.append(("6ch", FOLD_LIMIT_6CH))
+    for name, limit in folds:
         p = r.get("pres_" + name, {})
         dev = p.get("downmix_dev_input_lsb")
         if p.get("status") != "fold":
             bad.append(f"{name} presentation: {p.get('status')}")
         elif dev is None or dev > limit:
             bad.append(f"{name} presentation is {dev} input LSBs from the documented downmix (limit {limit})")
-    if r["layout"] == "7.1":
+    want = expected_shape(r["layout"])
+    if want is not None:
         s = r.get("stream", {})
         built = {"num_substreams": s.get("num_substreams"), "substream_info": s.get("substream_info"),
                  "arrangement8": s.get("arrangement8"),
                  "substreams": [(x.get("sync"), x.get("channels"), x.get("max_matrix_channel"))
                                 for x in s.get("substreams", [])]}
-        if built != DOLBY_71:
-            bad.append(f"not built like Dolby's 7.1: {built}")
+        if built != want:
+            what = "Dolby's 7.1" if r["layout"] == "7.1" else "the layout's plan"
+            bad.append(f"not built like {what}: {built}")
     return bad, notes
 
 
@@ -206,8 +265,8 @@ def main() -> int:
             t[1] += theirs
             t[2] += 1
             name = {"ffmpeg": "FFmpeg", "harlettizer": "hz-mlp"}[other]
-            if kind == "real" and r["layout"] == "7.1":
-                sizes_71.append(f"{r['case']}: {ours} bytes, {ours / theirs:.4f} x {name} without a downmix")
+            if kind == "real" and r["layout"] not in ("mono", "stereo", "5.1"):
+                sizes_71.append(f"{r['case']}: {ours} bytes, {ours / theirs:.4f} x {name}'s stream")
             elif kind == "real" and ours > theirs:
                 bad.append(f"larger than {name}'s stream ({ours} against {theirs} bytes)")
         if r["case"] == DOLBY_71_CASE and r["encode"]["ok"]:
@@ -227,7 +286,7 @@ def main() -> int:
                 off_disc.append(r["case"])
                 continue
             noted.setdefault(n.split(" samples")[0].rsplit(" ", 1)[0], []).append(r["case"])
-        for name, to in (("pres_2ch", "stereo"), ("pres_6ch", "5.1")):
+        for name, to in (("pres_2ch", "stereo"), ("pres_6ch", "middle (5.x or 3.x)")):
             p = r.get(name, {})
             if "downmix_dev_lsb" in p:
                 folds.setdefault((to, r["layout"]), []).append(

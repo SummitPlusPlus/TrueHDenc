@@ -1,6 +1,8 @@
 //! `thdenc`: a Dolby TrueHD (MLP FBA) encoder, written clean-room in Rust.
 //!
-//! Mono, stereo, 5.1 and 7.1 so far (steps 1 to 6 of `docs/ENCODER-PLAN.md`),
+//! Every layout from mono to 7.1 that TrueHD's channel tables describe and
+//! a film or music source has ([`Layout`]; steps 1 to 7 of
+//! `docs/ENCODER-PLAN.md`),
 //! with every check word, coded losslessly with prediction filters and
 //! Huffman codes chosen by counting bits, channels predicted from each other
 //! where that makes the stream smaller, and restart intervals coded on
@@ -10,7 +12,7 @@
 //! ([`Layout::Surround51`]). A 7.1 stream has three, laid out as Dolby's own
 //! are: a stereo downmix, a 5.1 downmix with the second, and the eight input
 //! channels bit for bit with the third ([`Layout::Surround71`]). The other
-//! layouts follow in later steps and do not change the interface below.
+//! layouts follow the same two patterns.
 //!
 //! Every access unit arrives at the decoder on Dolby's schedule: as late as
 //! its playback and the stream's peak rate allow, with the peak the lowest
@@ -63,9 +65,11 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Error {
     /// TrueHD carries 44.1, 48, 88.2, 96, 176.4 and 192 kHz only.
     UnsupportedSampleRate(u32),
-    /// The layout cannot be carried at this sample rate: 7.1 goes up to
-    /// 96 kHz.
+    /// The layout cannot be carried at this sample rate: more than six
+    /// channels go up to 96 kHz, as on Blu-ray.
     SampleRateTooHighForLayout { layout: Layout, sample_rate: u32 },
+    /// No [`Layout`] has these channels ([`Layout::from_channel_mask`]).
+    UnsupportedChannelMask(u32),
     /// The input must have 16 to 24 bits per sample.
     UnsupportedBitDepth(u8),
     /// `write` was given a number of samples that is not a whole number of
@@ -101,8 +105,14 @@ impl std::fmt::Display for Error {
             ),
             Error::SampleRateTooHighForLayout { layout, sample_rate } => write!(
                 f,
-                "{} channels at {sample_rate} Hz are not supported (TrueHD carries 7.1 up to 96000 Hz)",
-                layout.channels()
+                "{} at {sample_rate} Hz is not supported (TrueHD carries 6.1, 7.0 and 7.1 up to 96000 Hz)",
+                layout.name()
+            ),
+            Error::UnsupportedChannelMask(mask) => write!(
+                f,
+                "channel layout {} is not supported (TrueHD carries mono, stereo, 2.1, 3.0, 3.1, 4.0 (L R C Cs), \
+                 4.1, quad, quad + LFE, 5.0, 5.1, 6.0, 6.1, 7.0 and 7.1)",
+                describe_mask(*mask)
             ),
             Error::UnsupportedBitDepth(bits) => {
                 write!(f, "{bits} bits per sample is not supported (TrueHD carries 16 to 24 bits)")
@@ -130,6 +140,23 @@ impl std::fmt::Display for Error {
             Error::Io(e) => write!(f, "writing the stream failed: {e}"),
         }
     }
+}
+
+/// A WAVE channel mask as FFmpeg writes it: "FL+FR+FC".
+fn describe_mask(mask: u32) -> String {
+    const NAMES: [&str; 18] = [
+        "FL", "FR", "FC", "LFE", "BL", "BR", "FLC", "FRC", "BC", "SL", "SR", "TC", "TFL", "TFC", "TFR", "TBL", "TBC",
+        "TBR",
+    ];
+    if mask == 0 {
+        return "with no channel mask".into();
+    }
+    let mut names: Vec<String> =
+        NAMES.iter().enumerate().filter(|&(bit, _)| mask >> bit & 1 == 1).map(|(_, n)| (*n).to_string()).collect();
+    if mask >> NAMES.len() != 0 {
+        names.push(format!("{:#x}", mask >> NAMES.len() << NAMES.len()));
+    }
+    names.join("+")
 }
 
 impl std::error::Error for Error {

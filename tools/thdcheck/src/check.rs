@@ -1150,8 +1150,14 @@ fn plan_tops(
             if common.len() != tops[lo].labels.len() {
                 continue;
             }
-            let extra: Vec<usize> =
-                (0..tops[hi].labels.len()).filter(|b| !common.iter().any(|&(_, cb)| cb == *b)).collect();
+            // A downmix leaves the LFE out (ITU-R BS.775; Dolby's own 5.1
+            // stream folds to stereo without it), so a lower presentation
+            // that drops only LFE channels is a downmix: 2.1 to stereo is
+            // left and right as they are.
+            let extra: Vec<usize> = (0..tops[hi].labels.len())
+                .filter(|b| !common.iter().any(|&(_, cb)| cb == *b))
+                .filter(|&b| !tops[hi].labels[b].starts_with("LFE"))
+                .collect();
             folds.push(FoldPair { lo, hi, common, extra, identical: true, extra_active: false, samples: 0 });
         }
     }

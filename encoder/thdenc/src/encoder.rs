@@ -244,6 +244,11 @@ impl<W: Write + Seek> Encoder<W> {
     /// each sample a signed number of
     /// [`Config::bit_depth`] bits. Any number of frames may be passed per
     /// call.
+    ///
+    /// A call refused for its input ([`Error::PartialFrame`],
+    /// [`Error::SampleOutOfRange`]) takes none of it, and the encoder goes
+    /// on with the next call. After any other error the stream is broken and
+    /// every later call returns [`Error::Aborted`].
     pub fn write(&mut self, samples: &[i32]) -> Result<(), Error> {
         self.check_state()?;
         let channels = self.format.channels;
@@ -506,10 +511,6 @@ struct CodedSubstream {
     lossless_check: u8,
 }
 
-/// The matrix channels each substream of a 5.1 or 7.1 stream stores, as in
-/// Dolby's own 7.1 stream: 0 and 1, 2 to 5, 6 and 7.
-const SUBSTREAM_CHANNELS: [(usize, usize); 3] = [(0, 2), (2, 6), (6, 8)];
-
 /// `max_bits` and the lossless check of a presentation: `pcm` is what a
 /// decoder outputs for it, interleaved in matrix channel order.
 fn presentation_words(pcm: &[i32], channels: usize) -> (u32, u8) {
@@ -530,18 +531,20 @@ fn presentation_words(pcm: &[i32], channels: usize) -> (u32, u8) {
 fn code_substreams(samples: &[i32], format: &Format, tuning: Tuning, padding: usize) -> Vec<CodedSubstream> {
     let spa = format.samples_per_au;
     match format.channels {
-        // 5.1 and 7.1: substream 0 stores a stereo downmix, substream 1 the
-        // next four channels and, in 7.1, substream 2 the last two. The
-        // last substream's matrices undo the downmixes; the matrices of the
-        // ones below turn what is stored up to there into the stereo and, in
-        // 7.1, the 5.1 presentation (`fold.rs`). Each substream's check
-        // words are those of the presentation it completes.
-        channels @ (6 | 8) => {
-            let fold = Fold::new(samples, channels, tuning.decorrelation, spa);
+        // Three channels or more: substream 0 stores a stereo downmix, the
+        // others the channels up to where the layout ends them (5.1: 2 to
+        // 5; 7.1, as in Dolby's own stream: 2 to 5, then 6 and 7). The last
+        // substream's matrices undo the downmixes; the matrices of the ones
+        // below turn what is stored up to there into the stereo and, with
+        // three substreams, the middle presentation (`fold.rs`). Each
+        // substream's check words are those of the presentation it
+        // completes.
+        channels if channels > 2 => {
+            let fold = Fold::new(samples, format.layout, tuning.decorrelation, spa);
             let top = format.substreams - 1;
             (0..format.substreams)
                 .map(|index| {
-                    let (first, end) = SUBSTREAM_CHANNELS[index];
+                    let (first, end) = (if index == 0 { 0 } else { format.ends[index - 1] }, format.ends[index]);
                     let own: Vec<i32> =
                         fold.stored.chunks_exact(channels).flat_map(|f| f[first..end].iter().copied()).collect();
                     let steps_below = vec![fold.step; first];

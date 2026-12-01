@@ -43,6 +43,7 @@ pub(crate) const FIFO_LIMITS: [u32; 3] = [30_000, 90_000, 120_000];
 /// What the decoders of one presentation need, as [`Schedule::solve`] found
 /// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecoderBuffer {
     /// Channels of the decoder: 2, 6 or 8.
     pub channels: u8,

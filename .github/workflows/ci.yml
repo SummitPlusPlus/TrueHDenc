@@ -7,7 +7,8 @@
 # "Run workflow" with full=true runs the whole corpus (phase 1's 320 cases and
 # the new ones) and compares the verdicts with the phase 1 baseline; with
 # long=true it also encodes and checks a two-hour 7.1 stream
-# (scripts/long-stream.sh, the long-stream gate of encoder step 6).
+# (scripts/long-stream.sh, the long-stream gate of encoder step 6) and soaks
+# the encoder with random layouts, rates and input for 30 minutes (step 7).
 name: CI
 
 # Not on every push to a work branch: the repository is private, so runs use
@@ -23,7 +24,7 @@ on:
         type: boolean
         default: false
       long:
-        description: "Encode and check a two-hour 7.1 stream (about 30 minutes)"
+        description: "Encode and check a two-hour 7.1 stream (about 30 minutes) and soak the encoder with random input (30 minutes)"
         type: boolean
         default: false
 
@@ -159,7 +160,7 @@ jobs:
           done
       - name: Corpus
         run: |
-          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress real lengths"; fi
+          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress real lengths layouts"; fi
           for s in $sets; do python3 tests/gen_samples.py out/samples --set $s 2> /dev/null; done
       - name: Harness, every encoder
         run: |
@@ -167,10 +168,12 @@ jobs:
           python3 tests/harness.py out/samples out/harness --encoder thdenc,ffmpeg,harlettizer,subwoofa \
             --baseline docs/research/baseline-2026-11-30/results.json.gz
           sed -n '1,/^## Cases/p' out/harness/report.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Encoder gate (every mono, stereo, 5.1 and 7.1 case of thdenc)
+      - name: Encoder gate (every case of thdenc, every layout)
         run: |
           rc=0
-          python3 tests/gate.py out/harness/results.json --layouts mono,stereo,5.1,7.1 > out/harness/gate.txt || rc=$?
+          python3 tests/gate.py out/harness/results.json \
+            --layouts "mono,stereo,2.1,3.0,3.1,4.0,4.1,quad,quad+lfe,5.0,5.1,6.0,6.1,7.0,7.1,7.1(wide)" \
+            > out/harness/gate.txt || rc=$?
           cat out/harness/gate.txt
           { echo '## Encoder gate'; echo '```'; cat out/harness/gate.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
@@ -230,3 +233,28 @@ jobs:
           path: |
             out/long/*.txt
             out/long/*.json
+
+  soak:
+    name: Soak (random input, 30 minutes)
+    if: github.event_name == 'workflow_dispatch' && inputs.long
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            tools/thdcheck -> target
+      - name: Every layout, rate and bit depth at random, judged by thdcheck
+        env:
+          THDENC_SOAK_SECONDS: "1800"
+        run: |
+          cargo test --release -p thdenc --test conformance soak -- --ignored --nocapture 2>&1 | tee soak.log
+          { echo '## Soak'; echo '```'; grep -E '^soak: ' soak.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-log
+          path: soak.log
