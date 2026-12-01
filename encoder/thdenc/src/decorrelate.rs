@@ -119,8 +119,14 @@ fn stretches(frames: usize) -> impl Iterator<Item = (usize, usize)> {
 /// tries more filters and so comes out a little lower, on either side of a
 /// comparison.
 ///
-/// A sample may be wider than 24 bits (a sum before it is predicted); such a
-/// stretch counts as plain 24-bit samples.
+/// Where the audio jumps, the short way follows the coder too (`coder.rs`,
+/// "Jumps"): the block with the jump goes without the filter, and the
+/// stretch is also tried with the two steady predictors, since a design made
+/// across a jump is bent by it. Without that a square wave is priced at many
+/// times what it will cost, and every prediction of it looks like a gain.
+///
+/// A sample may be wider than 24 bits (a sum before it is predicted); a
+/// block with such a sample counts as plain 24-bit samples.
 pub(crate) fn cost(values: &[i32], step: u32, block: usize) -> Cost {
     let real: Vec<f64> = values.iter().map(|&v| f64::from(v >> step)).collect();
     let mut bits = 0u64;
@@ -128,25 +134,45 @@ pub(crate) fn cost(values: &[i32], step: u32, block: usize) -> Cost {
     let mut state = State::default();
     let mut units: Vec<i32> = Vec::new();
     let widest = 24 - step;
+    // One stretch with one filter: its bits, the state after it and whether
+    // a block had to go without the filter.
+    let mut run = |filter: &Filter, mut state: State, stretch: &[i32]| -> (u64, State, bool) {
+        let (mut bits, mut jumped) = (0u64, false);
+        for chunk in stretch.chunks(block) {
+            units.resize(chunk.len(), 0);
+            let before = state;
+            if !filter.residuals(&mut state, step, chunk, &mut units) {
+                jumped = true;
+                state = before;
+                let fits = Filter::NONE.residuals(&mut state, step, chunk, &mut units);
+                debug_assert!(fits);
+                if units.iter().any(|&u| u >> (widest - 1) != 0 && u >> (widest - 1) != -1) {
+                    bits += u64::from(widest) * chunk.len() as u64;
+                    continue;
+                }
+            }
+            bits += u64::from(entropy::best(&units, 0, widest).1);
+        }
+        (bits, state, jumped)
+    };
     for (from, to) in stretches(values.len()) {
         let fit: predict::Fit<{ MAX_FIR + 1 }> = predict::fit(&real, from, to);
         let mut coeffs = [0f64; MAX_FIR];
         coeffs.copy_from_slice(&fit.coeffs[fit.orders][..MAX_FIR]);
         list.push((coeffs, fit.error[fit.orders] / (to - from) as f64 + 1.0 / 12.0));
 
-        units.resize(to - from, 0);
-        let before = state;
-        let filter = fit.filter().unwrap_or(Filter::NONE);
-        if !filter.residuals(&mut state, step, &values[from..to], &mut units) {
-            state = before;
-            if !Filter::NONE.residuals(&mut state, step, &values[from..to], &mut units)
-                || units.iter().any(|&u| u >> (widest - 1) != 0 && u >> (widest - 1) != -1)
-            {
-                bits += u64::from(widest) * (to - from) as u64;
-                continue;
+        let stretch = &values[from..to];
+        let mut best = run(&fit.filter().unwrap_or(Filter::NONE), state, stretch);
+        if best.2 {
+            for filter in Filter::steady() {
+                let other = run(&filter, state, stretch);
+                if other.0 < best.0 {
+                    best = other;
+                }
             }
         }
-        bits += units.chunks(block).map(|b| u64::from(entropy::best(b, 0, widest).1)).sum::<u64>();
+        bits += best.0;
+        state = best.1;
     }
     Cost { bits: bits as f64, stretches: list }
 }
@@ -403,6 +429,18 @@ mod tests {
             assert!(p.values.iter().all(|v| (-(1 << 23)..1 << 23).contains(v)));
             assert_eq!(undo(&p, &rows, 2, 0), b);
         }
+    }
+
+    #[test]
+    fn a_square_wave_is_priced_as_the_coder_codes_it() {
+        // Between the two ends of the range, a jump every 240 samples: the
+        // coder pays for the block with the jump and next to nothing for
+        // the level. Priced with one bent filter per stretch it would come
+        // to more than half the plain 24 bits a sample.
+        let x: Vec<i32> = (0..5120).map(|n| if (n / 240) % 2 == 0 { (1 << 23) - 1 } else { -(1 << 23) }).collect();
+        let bits = cost(&x, 0, 40).bits;
+        assert!(bits < 5120.0 * 24.0 / 4.0, "{bits}");
+        assert!(bits > 21.0 * 40.0 * 20.0, "the 21 blocks with a jump are not free: {bits}");
     }
 
     #[test]
