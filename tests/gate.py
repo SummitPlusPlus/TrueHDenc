@@ -27,10 +27,17 @@ hold, or the script exits 1 and names the case and the reason:
     conformant but its layout and sample rate are on no disc format (5.1 at
     176.4 kHz is neither Blu-ray nor DVD-Audio), which is no fault in a file;
   * FFmpeg's spdif muxer packs the stream into MAT without a warning;
-  * on real audio (the "real" set) a mono or stereo stream is no larger than
-    the one FFmpeg's own encoder writes for the same input, where FFmpeg wrote
-    a lossless one (step 2 of the plan). FFmpeg's 5.1 streams carry no
-    downmix, so for 5.1 the two sizes are printed and not compared;
+  * on real audio (the "real" set) a mono, stereo or 5.1 stream is no larger
+    than the one FFmpeg's own encoder writes for the same input, and no
+    larger than hz-mlp's (harlettizer), where they wrote a lossless one
+    (steps 2 and 5 of the plan). FFmpeg's 5.1 streams carry no downmix and
+    ours do, which makes that limit the stricter for us. FFmpeg writes no
+    7.1, and hz-mlp's 7.1 streams carry no downmix at all (two substreams),
+    so for 7.1 our size against hz-mlp's is printed per case and not
+    compared;
+  * the stream for the PCM of Dolby's own 7.1 reference is at most 1.05
+    times the size of Dolby's stream for it (step 5 of the plan; Dolby's
+    22,726,444 bytes are in docs/research/step0-test-bench.md, section 3);
   * a 5.1 stream carries a real stereo downmix (step 3 of the plan): the 2ch
     presentation is not the source's front pair, and it equals the downmix
     the encoder documents within 4 steps of the input's own precision (4
@@ -80,6 +87,12 @@ FOLD_LIMIT_6CH = 8
 DOLBY_71 = {"num_substreams": 3, "substream_info": "0x7c",
             "arrangement8": ["L", "R", "C", "LFE", "Ls", "Rs", "Lrs", "Rrs"],
             "substreams": [("0x31ea", [0, 1], 1), ("0x31eb", [2, 5], 5), ("0x31eb", [6, 7], 7)]}
+# The size gate of step 5: the PCM of Dolby's own 7.1 reference, the bytes of
+# Dolby's stream for it (docs/research/step0-test-bench.md, section 3) and how
+# much larger ours may be.
+DOLBY_71_CASE = "real_7.1_24b_48000_dolby-truehd"
+DOLBY_71_BYTES = 22_726_444
+DOLBY_71_LIMIT = 1.05
 
 
 def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
@@ -184,6 +197,7 @@ def main() -> int:
         return None
 
     failed, warned, noted, refused, folds, off_disc = 0, {}, {}, [], {}, []
+    sizes_71: list[str] = []
     totals: dict[tuple[str, str], list[int]] = {}
     for r in cases:
         bad, notes = reasons(r, allowed)
@@ -197,8 +211,17 @@ def main() -> int:
             t[0] += ours
             t[1] += theirs
             t[2] += 1
-            if other == "ffmpeg" and kind == "real" and ours > theirs and r["layout"] in ("mono", "stereo"):
-                bad.append(f"larger than FFmpeg's stream ({ours} against {theirs} bytes)")
+            name = {"ffmpeg": "FFmpeg", "harlettizer": "hz-mlp"}[other]
+            if kind == "real" and r["layout"] == "7.1":
+                sizes_71.append(f"{r['case']}: {ours} bytes, {ours / theirs:.4f} x {name} without a downmix")
+            elif kind == "real" and ours > theirs:
+                bad.append(f"larger than {name}'s stream ({ours} against {theirs} bytes)")
+        if r["case"] == DOLBY_71_CASE and r["encode"]["ok"]:
+            ours = r["size"]["bytes"]
+            sizes_71.append(f"{r['case']}: {ours} bytes, {ours / DOLBY_71_BYTES:.4f} x Dolby's own stream "
+                            f"(limit {DOLBY_71_LIMIT})")
+            if ours > DOLBY_71_LIMIT * DOLBY_71_BYTES:
+                bad.append(f"more than {DOLBY_71_LIMIT} x Dolby's stream ({ours} against {DOLBY_71_BYTES} bytes)")
         if bad:
             failed += 1
             print(f"FAIL {r['case']}: " + "; ".join(bad))
@@ -223,6 +246,8 @@ def main() -> int:
         name = {"ffmpeg": "FFmpeg", "harlettizer": "hz-mlp"}[other]
         print(f"  size, {kind} set, {n} cases {name} also encodes losslessly: "
               f"{ours} bytes, {ours / theirs:.4f} x {name}")
+    for line in sizes_71:
+        print(f"  size, {line}")
     for rule, where in sorted(warned.items()):
         print(f"  thdcheck {rule}: {len(where)} cases, e.g. {where[0]}")
     for note, where in sorted(noted.items()):

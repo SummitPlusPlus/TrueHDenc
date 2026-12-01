@@ -49,9 +49,41 @@
 //! last substream's matrices take the other channels out again, and a lower
 //! substream's matrices only have to scale the sum. In 7.1 two kinds of sums
 //! are stored: `−(Ls + Lrs)` in place of each side surround, and
-//! `−(L + k·C + k·Ls + k·Lrs)` in place of each front channel. The 7.1
-//! decoder restores the surrounds first and the fronts from them; the 5.1
-//! decoder gets its fronts as half of (front sum − k·C − k · surround sum).
+//! `−(L + k·C + k·Ls + k·Lrs)` in place of each front channel.
+//!
+//! # Prediction inside the fold
+//!
+//! The stored channels are alike: both front sums hold the centre, a surround
+//! sum is close to the back surround that is part of it. So each stored
+//! channel may also be predicted from the stored channels below it
+//! (`decorrelate.rs`), and what is stored then is what the prediction leaves.
+//! That fits the fold without a matrix more for the sums:
+//!
+//! * A sum reads only channels above its own, and a prediction only channels
+//!   below. The encoder goes through the channels from the lowest up and the
+//!   decoder restores them from the highest down, so every matrix finds the
+//!   channels above its own restored and the ones below as they are stored.
+//! * A sum's restoring matrix has free coefficients on the channels below
+//!   it: the weights of its prediction go there. A channel stored for itself
+//!   (centre, LFE, the back surrounds) gets one matrix with −1 when it is
+//!   predicted.
+//! * A sum that is predicted is smaller, and may fit a stored channel with
+//!   fewer halvings (below) than it needs plain.
+//!
+//! A substream may carry 8 matrices. When the chains of a 7.1 interval come
+//! to more, the prediction of a plain channel that saves least is dropped and
+//! the channels above it are fitted again.
+//!
+//! The lower presentations take the predictions out again. The stereo
+//! decoder has both front sums and nothing else: when the second is
+//! predicted from the first, one matrix (`+1` on the second, the weight on
+//! the first) makes it plain before the two gains. The 5.1 decoder of 7.1
+//! runs six matrices from channel 5 down, each of which undoes the prediction
+//! of its channel and applies the gain of the downmix in one; the fronts then
+//! take `k ×` the finished centre and surround out of the front sums. For
+//! that to be exact, a prediction weight times the gain has to be a whole
+//! coefficient, so the weights of channels 0 to 5 of 7.1 are multiples of a
+//! grain (2 in a quiet interval, up to 8 when the downmix is shifted).
 //!
 //! # Headroom
 //!
@@ -79,8 +111,12 @@
 //! half the coefficients, which is what Dolby's encoder does with its 5.1 and
 //! stereo presentations (`step3-surround-fold.md` §1).
 
+use crate::decorrelate;
 use crate::matrix::{Matrix, MAX_CHANNELS, UNITY};
 
+/// Most matrices a substream may carry: what FFmpeg's decoder reads under the
+/// sync words we write (`docs/ENCODER-PLAN.md`).
+pub(crate) const MAX_MATRICES: usize = 8;
 /// Weight of the centre and of a surround in a stereo downmix: 181/256.
 const K: i32 = 11_584;
 const HALF: i32 = UNITY / 2;
@@ -88,9 +124,7 @@ const HALF: i32 = UNITY / 2;
 const G_51: i32 = 6_786;
 /// Gain of the stereo downmix of 7.1: 5249/16384.
 const G_71: i32 = 5_249;
-/// Gain of the 5.1 downmix of 7.1: 1/2. `A · K` is a multiple of
-/// `2 · UNITY`, so the weights of a 5.1 front are exact, also when the
-/// presentation's coefficients are halved.
+/// Gain of the 5.1 downmix of 7.1: 1/2.
 const A: i32 = HALF;
 /// Most bits a sum is ever taken down by: 3.12 < 4.
 const MAX_ATTENUATION: u32 = 2;
@@ -107,19 +141,19 @@ struct Sum {
     terms: &'static [(usize, i32)],
 }
 
-/// The sums of a 5.1 stream, in the order a decoder undoes them. Matrix
-/// channels are L R C LFE Ls Rs, the order of the input and of the 6-channel
-/// presentation (Dolby 2018, Table 7).
+/// The sums of a 5.1 stream. Matrix channels are L R C LFE Ls Rs, the order
+/// of the input and of the 6-channel presentation (Dolby 2018, Table 7).
 const SUMS_51: [Sum; 2] = [Sum { dest: 0, terms: &[(2, K), (4, K)] }, Sum { dest: 1, terms: &[(2, K), (5, K)] }];
 
 /// The sums of a 7.1 stream. Matrix channels are L R C LFE Ls Rs Lrs Rrs, the
-/// order of the 8-channel presentation (Dolby 2018, Table 10). The surrounds
-/// come first: the front sums are undone with the surrounds already restored.
+/// order of the 8-channel presentation (Dolby 2018, Table 10). A sum reads
+/// only channels above its own, and a decoder restores the channels from the
+/// highest down, so the front sums find the surrounds restored.
 const SUMS_71: [Sum; 4] = [
-    Sum { dest: 4, terms: &[(6, UNITY)] },
-    Sum { dest: 5, terms: &[(7, UNITY)] },
     Sum { dest: 0, terms: &[(2, K), (4, K), (6, K)] },
     Sum { dest: 1, terms: &[(2, K), (5, K), (7, K)] },
+    Sum { dest: 4, terms: &[(6, UNITY)] },
+    Sum { dest: 5, terms: &[(7, UNITY)] },
 ];
 
 impl Sum {
@@ -153,58 +187,43 @@ impl Sum {
             -(1 << halvings)
         }
     }
-
-    /// Store the sum with `halvings` bypassed LSBs, after taking `shift`
-    /// zero bits off the input. `None` when a stored sample does not fit 24
-    /// bits.
-    ///
-    /// Every matrix is inverted in the decoder's own arithmetic
-    /// (`Matrix::invert`): products are floored after 14 fractional bits,
-    /// and with a quantiser step the low `step` bits of what the other
-    /// channels add are cleared. A step and a bypassed LSB never meet: bits
-    /// are only halved away when none are spare.
-    ///
-    /// The other channels of a sum hold the input itself when the decoder
-    /// gets to it: a sum only reads channels that are stored plain or
-    /// restored before it (`SUMS_71`).
-    fn store(&self, samples: &[i32], channels: usize, shift: u32, step: u32, halvings: u32) -> Option<StoredSum> {
-        debug_assert!(halvings == 0 || step == 0);
-        let matrices = self.restoring(halvings);
-        let frames = samples.len() / channels;
-        let mut values = Vec::with_capacity(frames);
-        let mut bypass = Vec::with_capacity(if halvings == 0 { 0 } else { frames });
-        let mut row = [0i32; MAX_CHANNELS];
-        for frame in samples.chunks_exact(channels) {
-            for (slot, &v) in row.iter_mut().zip(frame) {
-                *slot = v >> shift;
-            }
-            // Backwards: the last matrix made the channel.
-            let (mut wide, mut bits) = (0i64, 0u8);
-            for (n, m) in matrices.iter().enumerate().rev() {
-                let (before, bit) = m.invert(&row, step);
-                // The first matrix's bit is the higher one.
-                bits |= bit << (matrices.len() - 1 - n);
-                wide = before;
-                row[self.dest] = before as i32;
-            }
-            if !(-(1 << 23)..1 << 23).contains(&wide) {
-                return None;
-            }
-            values.push(wide as i32);
-            if halvings > 0 {
-                bypass.push(bits);
-            }
-        }
-        Some(StoredSum { values, bypass, halvings })
-    }
 }
 
-/// One sum of a restart interval, stored with `halvings` bypassed LSBs.
-struct StoredSum {
-    values: Vec<i32>,
-    /// The bits of its matrices, the first matrix in the higher bit.
-    bypass: Vec<u8>,
-    halvings: u32,
+/// What a channel has to hold before a decoder runs `chain` (the matrices
+/// that make the channel, in the decoder's order), for every sample period
+/// of `rows`: the stored values, as wide as they come out, and the bypassed
+/// bits, the first matrix's in the higher bit.
+///
+/// `rows` holds, interleaved, what the decoder has in the other channels at
+/// that moment and the channel itself as it must come out. Every matrix is
+/// inverted in the decoder's own arithmetic (`Matrix::invert`): products are
+/// floored after 14 fractional bits, and with a quantiser step the low
+/// `step` bits of what the other channels add are cleared. A step and a
+/// bypassed LSB never meet: bits are only halved away when none are spare.
+fn stored_for(chain: &[Matrix], rows: &[i32], channels: usize, step: u32) -> (Vec<i64>, Vec<u8>) {
+    let dest = chain[0].dest;
+    let frames = rows.len() / channels;
+    let mut values = Vec::with_capacity(frames);
+    let mut bypass = Vec::with_capacity(frames);
+    let mut row = [0i32; MAX_CHANNELS];
+    for frame in rows.chunks_exact(channels) {
+        row[..channels].copy_from_slice(frame);
+        // Backwards: the last matrix made the channel.
+        let (mut wide, mut bits) = (0i64, 0u8);
+        for (n, m) in chain.iter().enumerate().rev() {
+            let (before, bit) = m.invert(&row[..channels], step);
+            bits |= bit << (chain.len() - 1 - n);
+            wide = before;
+            row[dest] = before as i32;
+        }
+        values.push(wide);
+        bypass.push(bits);
+    }
+    (values, bypass)
+}
+
+fn fits(values: &[i64]) -> bool {
+    values.iter().all(|v| (-(1 << 23)..1 << 23).contains(v))
 }
 
 /// How a decoder of fewer channels gets its presentation from the stored
@@ -216,6 +235,48 @@ pub(crate) struct Downmix {
     pub matrices: Vec<Matrix>,
     /// `output_shift` of every channel of the presentation.
     pub output_shift: u32,
+}
+
+/// One row of a downmix: the destination, its weights on channels as they
+/// are stored (14 fractional bits, as wide as they come out), and its weights
+/// on channels that earlier rows have already turned into channels of the
+/// presentation.
+type Row = (usize, Vec<(usize, i64)>, Vec<(usize, i32)>);
+
+/// What a stored channel is, for the presentations below.
+#[derive(Clone, Copy, Default)]
+struct Stored {
+    /// What one stored unit is worth in the channel or sum it stands for,
+    /// output shift included.
+    scale: i64,
+    /// The weights with which the channels below predict it, as the first
+    /// matrix of its chain carries them, and that matrix's own coefficient
+    /// (1 or 2, without its sign).
+    weights: [i32; MAX_CHANNELS],
+    own: i64,
+    /// A channel stored for itself (not a sum) that is predicted: the
+    /// decoder's matrix gives `−stored + Σ weight · lower`.
+    negated: bool,
+    /// Estimated bits the prediction saves.
+    gain: f64,
+}
+
+impl Stored {
+    /// The weights of `factor ×` the channel or sum this stands for, on the
+    /// channels as stored: its own channel `c` and the ones that predict it.
+    fn weights_of(&self, c: usize, factor: i64) -> Vec<(usize, i64)> {
+        let own = if self.negated { -factor * self.scale } else { factor * self.scale };
+        let mut list = vec![(c, own)];
+        for (i, &w) in self.weights.iter().enumerate().filter(|&(_, &w)| w != 0) {
+            // A sum: plain = stored − Σ w·lower / own. A predicted channel:
+            // channel = −stored + Σ w·lower.
+            let sign = if self.negated { 1 } else { -1 };
+            let exact = factor * self.scale * i64::from(w);
+            debug_assert!(exact % (self.own * i64::from(UNITY)) == 0, "a weight off the grain");
+            list.push((i, sign * exact / (self.own * i64::from(UNITY))));
+        }
+        list
+    }
 }
 
 /// One restart interval of 5.1 or 7.1, folded.
@@ -239,7 +300,7 @@ pub(crate) struct Fold {
     /// off the downmix that the audio does use.
     pub step: u32,
     /// The last substream's matrices: they turn the stored channels back
-    /// into the input (before `shift`).
+    /// into the input (before `shift`), from the highest channel down.
     pub restore: Vec<Matrix>,
     /// Per sample period, the bypassed LSBs of `restore`'s matrices that have
     /// one, the first matrix in the highest bit. Empty when none has.
@@ -247,14 +308,22 @@ pub(crate) struct Fold {
     /// The presentations below the widest, narrowest first: stereo, and for
     /// 7.1 also 5.1.
     pub lower: Vec<Downmix>,
+    /// The channels of the last substream that a matrix of `restore` writes
+    /// to: they hold what the channels below did not predict
+    /// (`decorrelate.rs`), and are coded with the step `step`.
+    pub predicted: [bool; MAX_CHANNELS],
 }
 
 impl Fold {
     /// Fold `samples`: interleaved 5.1 or 7.1 in matrix channel order, 24-bit
     /// values, whole sample periods.
-    pub fn new(samples: &[i32], channels: usize) -> Fold {
+    ///
+    /// With `decorrelation`, a stored channel is also predicted from the
+    /// stored channels below it where that makes the stream smaller.
+    pub fn new(samples: &[i32], channels: usize, decorrelation: bool, block: usize) -> Fold {
         debug_assert!((channels == 6 || channels == 8) && samples.len() % channels == 0);
         let sums: &[Sum] = if channels == 8 { &SUMS_71 } else { &SUMS_51 };
+        let frames = samples.len() / channels;
         // Zero bits at the low end of every sample. Silence has none to tell.
         let all = samples.iter().fold(0, |a, &s| a | s);
         let spare = if all == 0 { 0 } else { all.trailing_zeros() };
@@ -262,73 +331,203 @@ impl Fold {
         // The smallest shift with which every sum fits; where the spare bits
         // run out, bypassed LSBs make up the rest.
         let mut shift = 0;
-        let stored_sums: Vec<StoredSum> = loop {
+        let (rows, halvings): (Vec<i32>, Vec<u32>) = loop {
             let step = (spare - shift).min(MAX_STEP);
             let most = if shift == spare.min(MAX_ATTENUATION) { MAX_ATTENUATION } else { 0 };
-            let found: Option<Vec<StoredSum>> =
-                sums.iter().map(|sum| (0..=most).find_map(|h| sum.store(samples, channels, shift, step, h))).collect();
+            let rows: Vec<i32> = samples.iter().map(|&s| s >> shift).collect();
+            let found: Option<Vec<u32>> = sums
+                .iter()
+                .map(|sum| (0..=most).find(|&h| fits(&stored_for(&sum.restoring(h), &rows, channels, step).0)))
+                .collect();
             match found {
-                Some(all) => break all,
+                Some(halvings) => break (rows, halvings),
                 None => shift += 1,
             }
         };
         let step = (spare - shift).min(MAX_STEP);
+        // The channels the last substream codes: there a channel that is
+        // not predicted keeps the step of its own samples.
+        let top = if channels == 8 { 6 } else { 2 };
 
-        let restore: Vec<Matrix> =
-            sums.iter().zip(&stored_sums).flat_map(|(sum, s)| sum.restoring(s.halvings)).collect();
-        let frames = samples.len() / channels;
-        let bypass = if stored_sums.iter().all(|s| s.halvings == 0) {
+        // Channel by channel from the lowest: what it stores, and the chain
+        // of matrices that makes the channel of it again. A decoder runs the
+        // chains from the highest channel down, so each finds the channels
+        // below it as they are stored and the ones above it restored, which
+        // is what `work` holds when the channel's turn comes here.
+        let mut barred = [false; MAX_CHANNELS];
+        // Whether the 5.1 downmix may need an output shift of its own: it
+        // does when a stored channel is two bits down.
+        let deepest = u32::from(shift + halvings.iter().max().copied().unwrap_or(0) >= 2);
+        let (work, chains, bypasses, kinds) = loop {
+            let mut work = rows.clone();
+            let mut chains: Vec<Vec<Matrix>> = vec![Vec::new(); channels];
+            let mut bypasses: Vec<Vec<u8>> = vec![Vec::new(); channels];
+            let mut kinds = [Stored::default(); MAX_CHANNELS];
+            let mut sounding: Vec<usize> = Vec::new();
+            for c in 0..channels {
+                let mut kind = Stored { scale: 1 << shift, own: 1, ..Stored::default() };
+                let narrow = |values: &[i64]| -> Vec<i32> { values.iter().map(|&v| v as i32).collect() };
+                let mut values: Option<Vec<i64>> = None;
+                let may_predict = decorrelation && !barred[c] && !sounding.is_empty();
+                // The 5.1 downmix of 7.1 carries every weight on its six
+                // channels at the gain of the downmix, as a coefficient of
+                // its own that has to be exact: `scale · weight / (2 · own)`,
+                // and half of that when the downmix is shifted. So a weight
+                // is a multiple of what makes that whole. Elsewhere it is as
+                // fine as a coefficient can be.
+                let grain = |own: u32, bits_taken: u32| -> i32 {
+                    if channels == 8 && c < 6 {
+                        (((2 * own) << deepest) >> bits_taken.min(4)).max(own) as i32
+                    } else {
+                        own as i32
+                    }
+                };
+                if let Some(n) = sums.iter().position(|sum| sum.dest == c) {
+                    let most = halvings[n];
+                    let chain = sums[n].restoring(most);
+                    let (plain, bits) = stored_for(&chain, &work, channels, step);
+                    let mut choice = (chain, plain, bits, most);
+                    if may_predict && choice.1.iter().any(|&v| v != 0) {
+                        let plain = decorrelate::cost(&narrow(&choice.1), step, block);
+                        let plain_bits = plain.bits + f64::from(most) * frames as f64;
+                        let mut plain = Some(plain);
+                        let lower: Vec<Vec<f64>> = sounding
+                            .iter()
+                            .map(|&i| work.iter().skip(i).step_by(channels).map(|&v| f64::from(v)).collect())
+                            .collect();
+                        let lower: Vec<&[f64]> = lower.iter().map(Vec::as_slice).collect();
+                        // A sum that its lower channels predict may fit a
+                        // stored channel with fewer halvings, or none: the
+                        // fewest that pay are taken. (Taking the count that
+                        // saves most was tried: the same on film audio, and
+                        // on identical full-scale channels it takes the
+                        // matrices other predictions need,
+                        // `docs/research/step5-size-and-speed.md` §6.)
+                        for h in 0..=most {
+                            let chain = sums[n].restoring(h);
+                            let own = if h == 0 { 1.0 } else { 2.0 };
+                            let target = narrow(&stored_for(&chain, &work, channels, step).0);
+                            let by = match plain.take_if(|_| h == most) {
+                                Some(plain) => plain,
+                                None => decorrelate::cost(&target, step, block),
+                            };
+                            let fitted = decorrelate::fit(&target, by, &lower, step, block, |weights| {
+                                let mut chain = chain.clone();
+                                for (&i, &w) in sounding.iter().zip(weights) {
+                                    // stored = plain + Σ w·lower / own.
+                                    chain[0].coeffs[i] = decorrelate::weight(-own * w, grain(own as u32, h + shift));
+                                }
+                                if sounding.iter().all(|&i| chain[0].coeffs[i] == 0) {
+                                    return None;
+                                }
+                                let (wide, bits) = stored_for(&chain, &work, channels, step);
+                                fits(&wide).then(|| ((chain, bits), wide.iter().map(|&v| v as i32).collect()))
+                            });
+                            if let Some(((chain, bits), stored, cost)) = fitted {
+                                let gain = plain_bits - cost - f64::from(h) * frames as f64;
+                                if decorrelate::pays(gain, plain_bits) {
+                                    kind.weights = chain[0].coeffs;
+                                    kind.weights[c..].fill(0);
+                                    kind.own = own as i64;
+                                    kind.gain = gain;
+                                    choice = (chain, stored.iter().map(|&v| i64::from(v)).collect(), bits, h);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    kind.scale = Sum::scale(choice.3) << shift;
+                    if choice.3 > 0 {
+                        bypasses[c] = choice.2;
+                    }
+                    chains[c] = choice.0;
+                    values = Some(choice.1);
+                } else if may_predict {
+                    let column_or: i32 = work.iter().skip(c).step_by(channels).fold(0, |a, &v| a | v);
+                    let own_step = if c >= top { decorrelate::step_of(column_or) } else { step };
+                    if let Some(p) =
+                        decorrelate::predict(&work, channels, c, &sounding, step, own_step, grain(1, shift), block)
+                    {
+                        kind.weights = p.matrix.coeffs;
+                        kind.weights[c..].fill(0);
+                        kind.negated = true;
+                        kind.gain = p.gain;
+                        chains[c] = vec![p.matrix];
+                        values = Some(p.values.iter().map(|&v| i64::from(v)).collect());
+                    }
+                }
+                if let Some(values) = values {
+                    for (frame, &value) in work.chunks_exact_mut(channels).zip(&values) {
+                        frame[c] = value as i32;
+                    }
+                }
+                if work.iter().skip(c).step_by(channels).any(|&v| v != 0) {
+                    sounding.push(c);
+                }
+                kinds[c] = kind;
+            }
+            // The last substream carries every chain. Where that is more
+            // matrices than a decoder reads, the prediction that saves least
+            // goes, and the channels above it are fitted again.
+            if chains.iter().map(Vec::len).sum::<usize>() <= MAX_MATRICES {
+                break (work, chains, bypasses, kinds);
+            }
+            let least = (0..channels)
+                .filter(|&c| kinds[c].negated)
+                .min_by(|&a, &b| kinds[a].gain.total_cmp(&kinds[b].gain))
+                .expect("the sums alone are at most eight matrices");
+            barred[least] = true;
+        };
+
+        let restore: Vec<Matrix> = chains.iter().rev().flatten().copied().collect();
+        let bypass = if bypasses.iter().all(Vec::is_empty) {
             Vec::new()
         } else {
-            // A sum that is not halved has no bits.
+            // In the order of `restore`; a chain without a bypass has no bits.
             (0..frames)
                 .map(|i| {
-                    stored_sums.iter().fold(0, |bits, s| (bits << s.halvings) | s.bypass.get(i).copied().unwrap_or(0))
+                    (0..channels).rev().filter(|&c| !bypasses[c].is_empty()).fold(0, |bits, c| {
+                        let count = chains[c].iter().filter(|m| m.bypass).count();
+                        (bits << count) | bypasses[c][i]
+                    })
                 })
                 .collect()
         };
-
-        let mut stored: Vec<i32> = samples.iter().map(|&s| s >> shift).collect();
-        for (sum, s) in sums.iter().zip(&stored_sums) {
-            for (frame, &value) in stored.chunks_exact_mut(channels).zip(&s.values) {
-                frame[sum.dest] = value;
-            }
+        let mut predicted = [false; MAX_CHANNELS];
+        for c in top..channels {
+            predicted[c] = !chains[c].is_empty();
         }
 
-        // What a stored unit of each sum is worth in the input's own scale.
-        let scale = |n: usize| Sum::scale(stored_sums[n].halvings) << shift;
-        let plain = 1i64 << shift;
-        let (k, a) = (i64::from(K), i64::from(A));
-        let lower = if channels == 8 {
-            let (ls, rs, l, r) = (scale(0), scale(1), scale(2), scale(3));
-            // The weight of the centre and of a surround sum in a front
-            // sum, at the gain of the 5.1.
-            debug_assert!(a * k % (2 * i64::from(UNITY)) == 0);
-            let ak = (a * k) >> 14;
-            vec![
-                Downmix::new(2, &[(0, vec![(0, i64::from(G_71) * l)]), (1, vec![(1, i64::from(G_71) * r)])]),
-                // The fronts first, while the centre and the surround sums
-                // are still as stored: a · (front sum − k·C − k·surround sum).
-                Downmix::new(
-                    6,
-                    &[
-                        (0, vec![(0, a * l), (2, -ak * plain), (4, -ak * ls)]),
-                        (1, vec![(1, a * r), (2, -ak * plain), (5, -ak * rs)]),
-                        (2, vec![(2, a * plain)]),
-                        (3, vec![(3, a * plain)]),
-                        (4, vec![(4, a * ls)]),
-                        (5, vec![(5, a * rs)]),
-                    ],
-                ),
-            ]
-        } else {
-            vec![Downmix::new(
-                2,
-                &[(0, vec![(0, i64::from(G_51) * scale(0))]), (1, vec![(1, i64::from(G_51) * scale(1))])],
-            )]
-        };
+        // The stereo downmix: the two stored front sums, each at its gain.
+        // A front sum that the other predicts is first made plain again.
+        let g = i64::from(if channels == 8 { G_71 } else { G_51 });
+        let mut stereo =
+            Downmix::new(2, &[(0, kinds[0].weights_of(0, g), vec![]), (1, vec![(1, g * kinds[1].scale)], vec![])]);
+        if kinds[1].weights[0] != 0 {
+            let back = -i64::from(kinds[1].weights[0]) / kinds[1].own;
+            stereo.matrices.insert(0, Matrix::new(1, &[(1, UNITY), (0, back as i32)], false));
+        }
+        let mut lower = vec![stereo];
+        if channels == 8 {
+            let a = i64::from(A);
+            // From the highest channel down, like the last substream: each
+            // row reads the channels below it as they are stored. The
+            // surrounds and the centre come out first, at the gain of the
+            // 5.1, and the fronts take them out of the front sums.
+            lower.push(Downmix::new(
+                6,
+                &[
+                    (5, kinds[5].weights_of(5, a), vec![]),
+                    (4, kinds[4].weights_of(4, a), vec![]),
+                    (3, kinds[3].weights_of(3, a), vec![]),
+                    (2, kinds[2].weights_of(2, a), vec![]),
+                    (1, kinds[1].weights_of(1, a), vec![(2, -K), (5, -K)]),
+                    (0, kinds[0].weights_of(0, a), vec![(2, -K), (4, -K)]),
+                ],
+            ));
+        }
 
-        let fold = Fold { channels, stored, shift, step, restore, bypass, lower };
+        let fold = Fold { channels, stored: work, shift, step, restore, bypass, lower, predicted };
         debug_assert!(fold.restored() == samples, "the fold does not come back");
         fold
     }
@@ -370,26 +569,30 @@ impl Fold {
 }
 
 impl Downmix {
-    /// A presentation of `channels` channels from one matrix per row: the
-    /// destination and its weights with 14 fractional bits, as wide as they
-    /// come out. A coefficient has to lie in −2 ≤ c < 2, so where a weight is
-    /// beyond that, every weight is halved and the presentation is shifted
-    /// up one bit after the matrices instead.
-    fn new(channels: usize, rows: &[(usize, Vec<(usize, i64)>)]) -> Downmix {
+    /// A presentation of `channels` channels from one matrix per row. A
+    /// coefficient has to lie in −2 ≤ c < 2, so where a weight on a stored
+    /// channel is beyond that, every such weight is halved and the
+    /// presentation is shifted up one bit after the matrices instead. The
+    /// weights on channels that earlier rows made stay: those channels are
+    /// already at half size then.
+    fn new(channels: usize, rows: &[Row]) -> Downmix {
         let fits = |shift: u32| {
             rows.iter()
-                .flat_map(|(_, weights)| weights)
+                .flat_map(|(_, weights, _)| weights)
                 .all(|&(_, w)| (-2 * i64::from(UNITY)..2 * i64::from(UNITY)).contains(&(w >> shift)))
         };
         let output_shift = (0..).find(|&shift| fits(shift)).expect("some shift fits");
         // Halving must not round: the weights are chosen so that it does not.
-        debug_assert!(rows.iter().flat_map(|(_, weights)| weights).all(|&(_, w)| w % (1 << output_shift) == 0));
+        debug_assert!(rows.iter().flat_map(|(_, weights, _)| weights).all(|&(_, w)| w % (1 << output_shift) == 0));
+        debug_assert!(output_shift <= 1);
         let matrices = rows
             .iter()
-            .map(|(dest, weights)| {
-                let weights: Vec<(usize, i32)> =
-                    weights.iter().map(|&(c, w)| (c, (w >> output_shift) as i32)).collect();
-                Matrix::new(*dest, &weights, false)
+            .map(|(dest, weights, made)| {
+                let mut m = Matrix::new(*dest, made, false);
+                for &(c, w) in weights {
+                    m.coeffs[c] = (w >> output_shift) as i32;
+                }
+                m
             })
             .collect();
         Downmix { channels, matrices, output_shift }
@@ -442,10 +645,16 @@ mod tests {
     /// fold with the largest distance of each lower presentation from its
     /// reference downmix.
     fn check(samples: &[i32], channels: usize) -> (Fold, Vec<f64>) {
+        check_with(samples, channels, false)
+    }
+
+    /// The same, with or without prediction between the stored channels.
+    fn check_with(samples: &[i32], channels: usize, decorrelation: bool) -> (Fold, Vec<f64>) {
         let fits = |v: &i32| (-(1 << 23)..1 << 23).contains(v);
-        let fold = Fold::new(samples, channels);
+        let fold = Fold::new(samples, channels, decorrelation, 40);
         assert!(fold.restored() == samples);
-        assert!(fold.restore.len() <= channels);
+        assert!(fold.restore.len() <= MAX_MATRICES);
+        assert!(decorrelation || fold.restore.len() <= channels);
         assert!(fold.stored.iter().all(fits));
         assert_eq!(fold.lower.len(), channels / 2 - 2);
         let worst = fold
@@ -462,9 +671,32 @@ mod tests {
         (fold, worst)
     }
 
-    /// Own coefficients of the stereo matrices.
+    /// Own coefficients of the stereo matrices that apply the gains.
     fn stereo_gains(fold: &Fold) -> [i32; 2] {
-        [0, 1].map(|c| fold.lower[0].matrices[c].coeffs[c])
+        let gains = &fold.lower[0].matrices[fold.lower[0].matrices.len() - 2..];
+        [0, 1].map(|c| gains[c].coeffs[c])
+    }
+
+    /// Channels that share a common part, each with a part of its own
+    /// `own_bits` wide; the common part is `common_bits` wide.
+    fn alike(frames: usize, channels: usize, common_bits: u32, own_bits: u32, seed: u64) -> Vec<i32> {
+        let common = noise(frames, 1, common_bits, seed);
+        let own = noise(frames, channels, own_bits, seed + 1);
+        own.chunks_exact(channels)
+            .zip(&common)
+            .flat_map(|(frame, &c)| {
+                frame.iter().enumerate().map(move |(i, &v)| {
+                    let v = (c >> (24 - common_bits)) / (i as i32 % 3 + 1) + (v >> (24 - own_bits));
+                    v.clamp(-FULL - 1, FULL)
+                })
+            })
+            .collect()
+    }
+
+    /// Mean square of the stored channels above the first.
+    fn power(fold: &Fold) -> f64 {
+        let above = fold.stored.chunks_exact(fold.channels).flat_map(|f| &f[1..]);
+        above.map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / fold.stored.len() as f64
     }
 
     /// The stored channels `range` of every sample period.
@@ -556,7 +788,7 @@ mod tests {
         assert_eq!(fold.restore.len(), 3);
         assert_eq!(
             fold.restore.iter().map(|m| (m.dest, m.bypass)).collect::<Vec<_>>(),
-            [(0, true), (0, true), (1, false)]
+            [(1, false), (0, true), (0, true)]
         );
         assert_eq!(stereo_gains(&fold), [4 * G_51, -G_51]);
         assert!(fold.bypass.iter().all(|&b| b < 4));
@@ -568,7 +800,7 @@ mod tests {
             frame[2] >>= 2;
         }
         let (fold, _) = check(&x, 6);
-        assert_eq!(fold.restore.iter().map(|m| (m.dest, m.bypass)).collect::<Vec<_>>(), [(0, false), (1, true)]);
+        assert_eq!(fold.restore.iter().map(|m| (m.dest, m.bypass)).collect::<Vec<_>>(), [(1, true), (0, false)]);
         assert_eq!(stereo_gains(&fold), [-G_51, -2 * G_51]);
         assert!(fold.bypass.iter().all(|&b| b < 2));
     }
@@ -609,8 +841,9 @@ mod tests {
         let (fold, worst) = check(&x, 8);
         assert_eq!((fold.shift, fold.step), (0, 0));
         assert!(fold.bypass.is_empty());
-        // The surrounds are restored before the fronts that read them.
-        assert_eq!(fold.restore.iter().map(|m| m.dest).collect::<Vec<_>>(), [4, 5, 0, 1]);
+        // From the highest channel down: the surrounds are restored before
+        // the fronts that read them.
+        assert_eq!(fold.restore.iter().map(|m| m.dest).collect::<Vec<_>>(), [5, 4, 1, 0]);
         assert!(fold.restore.iter().all(|m| m.coeffs[m.dest] == -UNITY));
         // Channels 2, 3, 6 and 7 are stored as they are.
         for (frame, stored) in x.chunks_exact(8).zip(fold.stored.chunks_exact(8)) {
@@ -620,9 +853,11 @@ mod tests {
         assert_eq!(stereo_gains(&fold), [-G_71, -G_71]);
         let surround = &fold.lower[1];
         assert_eq!((surround.channels, surround.output_shift, surround.matrices.len()), (6, 0, 6));
-        assert_eq!(surround.matrices.iter().map(|m| m.dest).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
-        assert_eq!(surround.matrices[0].coeffs[..6], [-A, 0, -K / 2, 0, K / 2, 0]);
-        assert_eq!(surround.matrices[5].coeffs[..6], [0, 0, 0, 0, 0, -A]);
+        assert_eq!(surround.matrices.iter().map(|m| m.dest).collect::<Vec<_>>(), [5, 4, 3, 2, 1, 0]);
+        // Half the stored surround sum, and half the front sum less the
+        // centre and the surround the rows before have made.
+        assert_eq!(surround.matrices[0].coeffs[..6], [0, 0, 0, 0, 0, -A]);
+        assert_eq!(surround.matrices[5].coeffs[..6], [-A, 0, -K, 0, -K, 0]);
         // Stereo: two floors. 5.1: one in the stored sum, one in the row.
         assert!(worst[0] < 2.0 && worst[1] < 3.0, "{worst:?}");
     }
@@ -654,7 +889,7 @@ mod tests {
             // be: the 5.1 presentation is shifted up one bit instead.
             let surround = &fold.lower[1];
             assert_eq!(surround.output_shift, 1);
-            assert_eq!(surround.matrices[0].coeffs[0], 2 * A);
+            assert_eq!(surround.matrices[5].coeffs[0], 2 * A);
             assert!(worst[0] < 4.0 && worst[1] < 8.0, "{worst:?}");
             let pcm = fold.presentation(surround);
             // Fronts 6 dB down, surrounds at full scale, all with the sign
@@ -695,13 +930,83 @@ mod tests {
         // with both surrounds at −3 dB) halved, the right side plain.
         assert_eq!(
             fold.restore.iter().map(|m| (m.dest, m.bypass)).collect::<Vec<_>>(),
-            [(4, true), (5, false), (0, true), (1, false)]
+            [(5, false), (4, true), (1, false), (0, true)]
         );
         assert_eq!(stereo_gains(&fold), [-2 * G_71, -G_71]);
         assert_eq!(fold.lower[1].output_shift, 0);
-        assert_eq!(fold.lower[1].matrices[4].coeffs[4], -UNITY);
-        assert_eq!(fold.lower[1].matrices[5].coeffs[5], -A);
+        assert_eq!(fold.lower[1].matrices[1].coeffs[4], -UNITY);
+        assert_eq!(fold.lower[1].matrices[0].coeffs[5], -A);
         assert!(fold.bypass.iter().all(|&b| b < 4));
         assert!(worst[0] < 4.0 && worst[1] < 6.0, "{worst:?}");
+    }
+
+    #[test]
+    fn predicted_channels_come_back_and_leave_the_downmixes_alone() {
+        // Quiet, loud 24-bit, and 16-bit in the 24-bit word.
+        for (channels, common_bits, own_bits, shift) in
+            [(6, 20, 12, 0), (8, 20, 12, 0), (6, 24, 16, 0), (8, 24, 16, 0), (6, 16, 9, 8), (8, 16, 9, 8)]
+        {
+            let x: Vec<i32> = alike(4000, channels, common_bits, own_bits, 11)
+                .iter()
+                .map(|&v| v.clamp(-32_768, 32_767 << 8 >> shift) << shift)
+                .collect();
+            let (plain, _) = check(&x, channels);
+            let (fold, worst) = check_with(&x, channels, true);
+            let case = format!("{channels} channels, {common_bits} bits");
+            // Every channel above the first is mostly what the first holds.
+            assert!(power(&fold) * 8.0 < power(&plain), "{case}: {} against {}", power(&fold), power(&plain));
+            assert!(fold.restore.len() > plain.restore.len() || fold.bypass.len() < plain.bypass.len(), "{case}");
+            assert!(fold.stored.iter().all(|v| v.trailing_zeros() >= fold.step));
+            // The limits of the gate: 4 and 8 steps of the input.
+            let lsb = f64::from(1 << (fold.step + fold.shift));
+            assert!(worst[0] < 4.0 * lsb, "{case}: stereo {worst:?}");
+            assert!(channels == 6 || worst[1] < 8.0 * lsb, "{case}: 5.1 {worst:?}");
+        }
+    }
+
+    #[test]
+    fn a_predicted_front_sum_is_made_plain_for_stereo() {
+        let x = alike(4000, 6, 20, 10, 12);
+        let (fold, worst) = check_with(&x, 6, true);
+        // Both fronts hold the common part: the second sum is predicted
+        // from the first inside its restoring matrix.
+        let second = fold.restore.iter().find(|m| m.dest == 1).unwrap();
+        assert!(second.coeffs[0] != 0);
+        let stereo = &fold.lower[0];
+        assert_eq!(stereo.matrices.iter().map(|m| m.dest).collect::<Vec<_>>(), [1, 0, 1]);
+        assert_eq!((stereo.matrices[0].coeffs[0], stereo.matrices[0].coeffs[1]), (-second.coeffs[0], UNITY));
+        assert_eq!(stereo_gains(&fold), [-G_51, -G_51]);
+        assert!(worst[0] < 3.0, "{worst:?}");
+    }
+
+    #[test]
+    fn eight_alike_channels_keep_to_eight_matrices() {
+        // Every channel can be predicted: four sums and four plain channels
+        // are eight matrices, which is all a substream carries.
+        let x = alike(4000, 8, 20, 12, 13);
+        let (fold, _) = check_with(&x, 8, true);
+        assert_eq!(fold.restore.len(), 8);
+        assert_eq!(fold.restore.iter().map(|m| m.dest).collect::<Vec<_>>(), [7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(fold.predicted[6..8], [true, true]);
+        // Loud: a sum that needs two halvings has two matrices, and a plain
+        // channel goes without its prediction to make room.
+        let loud: Vec<i32> = alike(4000, 8, 24, 20, 14);
+        let (plain, _) = check(&loud, 8);
+        let (fold, _) = check_with(&loud, 8, true);
+        assert!(plain.restore.len() > 4, "the case needs halvings");
+        assert!(fold.restore.len() <= MAX_MATRICES);
+    }
+
+    #[test]
+    fn in_phase_full_scale_needs_fewer_bypassed_bits_when_predicted() {
+        let mut x = vec![FULL; 6 * 500];
+        x[..6].copy_from_slice(&[FULL ^ 1; 6]);
+        let (plain, _) = check(&x, 6);
+        let (fold, worst) = check_with(&x, 6, true);
+        let bits = |f: &Fold| f.restore.iter().filter(|m| m.bypass).count();
+        // The second front sum is the first: predicted, it is next to
+        // nothing and needs no room.
+        assert!(bits(&fold) < bits(&plain), "{} against {}", bits(&fold), bits(&plain));
+        assert!(worst[0] < 4.0, "{worst:?}");
     }
 }

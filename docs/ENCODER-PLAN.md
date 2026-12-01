@@ -1,6 +1,6 @@
 # Build plan: our own Rust TrueHD encoder
 
-**Status: phases A (steps 0 to 2) and B (steps 3 and 4) released by Chris on 2026-11-30. Phases C and D each wait for their own GO.**
+**Status: phases A (steps 0 to 2) and B (steps 3 and 4) released by Chris on 2026-11-30, phase C (steps 5 and 6) on 2026-12-01. Phase D waits for its own GO.**
 
 Chris chose option B on 2026-11-30: write our own TrueHD encoder in Rust instead of
 extending hz-mlp or patching FFmpeg. This file is the working copy of the plan for

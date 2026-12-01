@@ -4,7 +4,7 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it; 2026-12-01, encoder step 5: `thdenc` streams are smaller and are encoded on several cores, no mark changed).
 
 ## Targets
 
@@ -99,4 +99,19 @@ Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, A
   The 🔧 7.1 marks stay until the Arc has played our 7.1: the clips for that
   check are in the project files under `arc-check-step4/`, and the app does
   not call `thdenc` yet. DTS:X still yields the 7.1 bed only.
+- `thdenc` after step 5: the same layouts and sample rates, smaller and
+  faster. Channels are predicted from each other inside the downmix
+  structure, and restart intervals are encoded on several cores with the
+  same bytes for any number of threads. On the PCM of Dolby's own 7.1
+  reference our stream with both downmixes is 0.904 × the size of Dolby's;
+  on real audio every mono, stereo and 5.1 stream is smaller than FFmpeg's
+  and hz-mlp's. The 7.1 of a DTS-HD MA clip is 2.6 % smaller than hz-mlp's
+  7.1 (which has no downmix), the Dolby reference and the DTS:X bed 1.9 %
+  and 3.2 % larger. A minute of 7.1 at 48 kHz takes 4.8 to 5.3 s on four
+  cores. Verified on the whole local corpus (196 encoded cases in mono,
+  stereo, 5.1 and 7.1, 14 of them real clips): `thdcheck` PASS with no
+  warning and bit for bit in FFmpeg n9.1; the harness with truehdd and the
+  downmix limits runs in CI (`docs/research/step5-size-and-speed.md`). What
+  can be decoded or encoded did not change, so no mark changes; the 🔧 7.1
+  marks still wait for the Arc and for the app to call `thdenc`.
 - (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.

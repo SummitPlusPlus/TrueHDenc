@@ -108,6 +108,12 @@ impl Filter {
     /// defined condition, when a residual does not fit the 24 bits a stream
     /// may carry. Every sample of `x` must have its low `q` bits clear.
     pub fn residuals(&self, state: &mut State, q: u32, x: &[i32], out: &mut [i32]) -> bool {
+        self.try_residuals(state, q, x, out).is_ok()
+    }
+
+    /// [`Filter::residuals`], telling which sample is the first whose
+    /// residual does not fit.
+    pub fn try_residuals(&self, state: &mut State, q: u32, x: &[i32], out: &mut [i32]) -> Result<(), usize> {
         debug_assert_eq!(x.len(), out.len());
         let limit = 1i64 << (23 - q);
         let (fo, io) = (self.fir_order, self.iir_order);
@@ -123,11 +129,11 @@ impl Filter {
             for k in 0..MAX_IIR {
                 state.iir[k] = if k < n { x[n - 1 - k] } else { old.iir[k - n] };
             }
-            return true;
+            return Ok(());
         }
         let mut fir = state.fir;
         let mut iir = state.iir;
-        for (o, &s) in out.iter_mut().zip(x) {
+        for (n, (o, &s)) in out.iter_mut().zip(x).enumerate() {
             let mut accum = 0i64;
             for k in 0..fo {
                 accum += i64::from(fir[k]) * i64::from(self.fir[k]);
@@ -138,7 +144,7 @@ impl Filter {
             accum >>= self.precision;
             let unit = i64::from(s >> q) - (accum >> q);
             if unit < -limit || unit >= limit {
-                return false;
+                return Err(n);
             }
             debug_assert_eq!(((accum + (unit << q)) as i32) & -(1i32 << q), s);
             *o = unit as i32;
@@ -149,7 +155,7 @@ impl Filter {
         }
         state.fir = fir;
         state.iir = iir;
-        true
+        Ok(())
     }
 
     /// A filter from quantised coefficients. Zero coefficients at the far
@@ -161,6 +167,17 @@ impl Filter {
         f.fir_order = fir.len() - fir.iter().rev().take_while(|&&c| c == 0).count();
         f.iir_order = iir.len() - iir.iter().rev().take_while(|&&c| c == 0).count();
         (!f.is_none()).then_some(f)
+    }
+
+    /// The two predictors that carry on a level and a straight line: the
+    /// last sample, and twice the last less the one before. A least-squares
+    /// design comes close to them on such audio but not onto them when the
+    /// stretch it is made on has a jump in it, and close is not enough at
+    /// full scale: 1 % off the last sample is 16 bits of residual.
+    pub fn steady() -> [Filter; 2] {
+        let one = 1 << MIN_PRECISION;
+        let filter = |fir: &[i32]| Filter::from_coeffs(fir, &[], MIN_PRECISION).unwrap_or(Filter::NONE);
+        [filter(&[one]), filter(&[2 * one, -one])]
     }
 
     /// The finest precision the coefficients fit, 8 at least.
@@ -295,17 +312,17 @@ fn past(x: &[f64], n: usize, lag: usize) -> f64 {
 ///
 /// Returns, per order, the coefficients and the sum of squared errors left;
 /// index 0 is "no prediction". `orders` is how many orders are usable.
-struct Fit<const M: usize> {
-    coeffs: [[f64; M]; M],
-    error: [f64; M],
-    orders: usize,
+pub(crate) struct Fit<const M: usize> {
+    pub coeffs: [[f64; M]; M],
+    pub error: [f64; M],
+    pub orders: usize,
     /// The normal equations `m a = r` and the Cholesky factor of `m`.
     m: [[f64; M]; M],
     r: [f64; M],
     l: [[f64; M]; M],
 }
 
-fn fit<const M: usize>(x: &[f64], from: usize, to: usize) -> Fit<M> {
+pub(crate) fn fit<const M: usize>(x: &[f64], from: usize, to: usize) -> Fit<M> {
     // phi[i][j] = Σ x[n−i] · x[n−j]; lag 0 is the sample being predicted.
     let mut phi = [[0f64; M]; M];
     let mut v = [0f64; M];
@@ -342,6 +359,18 @@ fn fit<const M: usize>(x: &[f64], from: usize, to: usize) -> Fit<M> {
         out.error[order] = (out.error[order - 1] - y[order - 1] * y[order - 1]).max(0.0);
     }
     out
+}
+
+impl Fit<{ MAX_FIR + 1 }> {
+    /// The predictor of the highest order as a filter a decoder can run, at
+    /// the finest precision its coefficients fit. `None` when there is
+    /// nothing to predict.
+    pub(crate) fn filter(&self) -> Option<Filter> {
+        let order = self.orders;
+        let precision = Filter::finest_precision(&self.coeffs[order][..order], &[])?;
+        let rounded = round_and_refit(&self.m, &self.r, &self.l, order, precision)?;
+        Filter::from_coeffs(&rounded[..order], &[], precision)
+    }
 }
 
 /// Candidate filters for the samples `x[from..to]` of one channel.

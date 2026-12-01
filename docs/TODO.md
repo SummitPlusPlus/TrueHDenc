@@ -33,7 +33,8 @@ The project's open work. Tick an item off in the same PR that finishes it.
       fallback if a checker-clean stream still fails on the Arc).
 - [ ] Build the encoder `thdenc` as laid out in `docs/ENCODER-PLAN.md` (steps 0 to 9, each
       with its gate, grouped into phases A to D). Chris releases one phase at a time:
-      phases A (steps 0 to 2) and B (steps 3 and 4) released 2026-11-30, C and D not yet. Step 0 (test
+      phases A (steps 0 to 2) and B (steps 3 and 4) released 2026-11-30, C (steps 5 and 6)
+      released 2026-12-01, D not yet. Step 0 (test
       bench, skeleton, CI) done. Step 1 (bitstream core: mono and stereo, stored without
       compression, every check word, library interface) done; findings in
       `docs/research/step1-bitstream-core.md`. Step 2 (lossless coding: FIR and IIR
@@ -43,8 +44,17 @@ The project's open work. Tick an item off in the same PR that finishes it.
       substreams with a real stereo downmix that never has to be dropped) done;
       findings in `docs/research/step3-surround-fold.md`. Step 4 (7.1 in three
       substreams as Dolby lays it out, with real 5.1 and stereo downmixes) done;
-      findings in `docs/research/step4-seven-one.md`. Phase B is complete. Each
+      findings in `docs/research/step4-seven-one.md`. Phase B is complete. Step 5
+      (channels predicted from each other inside the folds, jumps coded around,
+      restart intervals on several cores) done; 0.904 × Dolby's size on its own 7.1
+      reference, findings in `docs/research/step5-size-and-speed.md`. Each
       step's thread fills in the step log at the end of that file.
+- [ ] Optional second size pass for 7.1 (Chris decides; the size gate of step 5 is met
+      without it): our 7.1 with both downmixes is 1.9 % and 3.2 % larger than hz-mlp's
+      7.1 without any on two of three real clips. The open points are listed in
+      `docs/research/step5-size-and-speed.md` §6 and §8.
+- [ ] Measure the encoder's speed on a machine with 8 cores (step 5's target is 12 ×
+      real time for 7.1 at 48 kHz on 8 threads; four cores reach 11.3 to 12.4 ×).
 - [ ] Early Arc check of our own 7.1 and 5.1 (Chris, about 15 minutes): the kit is in
       the project files under `arc-check-step4/`, the result sheet in
       `docs/research/arc-check-step4/RESULT-SHEET.md`. Clip 4 is the loud 24-bit

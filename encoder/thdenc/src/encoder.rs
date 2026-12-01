@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::bits::BitWriter;
 use crate::check::LosslessCheck;
 use crate::coder::{self, Interval, Presentation, Tuning};
+use crate::decorrelate;
 use crate::fold::Fold;
 use crate::format::{Format, Layout, MAJOR_SYNC_INTERVAL};
 use crate::matrix::Syntax;
@@ -29,8 +30,11 @@ pub struct Config {
     /// Bits per input sample, 16 to 24. The stream always carries 24-bit
     /// words; shorter samples are stored in the upper bits.
     pub bit_depth: u8,
-    /// Worker threads. Reserved: encoding is single-threaded until restart
-    /// intervals are encoded in parallel (docs/ENCODER-PLAN.md, step 5).
+    /// Threads to encode with; 0 counts as 1. Restart intervals (128 access
+    /// units, about 0.1 s of audio) are independent of each other, so that
+    /// many are encoded at a time. The stream is the same, byte for byte,
+    /// for any number of threads. [`Config::new`] sets the number of cores
+    /// the machine reports, at most [`MAX_THREADS`](Self::MAX_THREADS).
     pub threads: usize,
     /// Sample frames the caller expects to write, if known. Only passed
     /// through to the progress callback.
@@ -40,12 +44,29 @@ pub struct Config {
     /// them and Dolby's own encoder writes them; switching them off only
     /// serves comparisons.
     pub iir_prediction: bool,
+    /// Let the encoder store a channel as what the channels below it do not
+    /// predict, where that makes the stream smaller. On by default; Dolby's
+    /// own encoder writes such matrices. Switching it off only serves
+    /// comparisons.
+    pub decorrelation: bool,
 }
 
 impl Config {
-    /// A configuration with one thread and no expected length.
+    /// Most threads [`Config::new`] chooses by itself.
+    pub const MAX_THREADS: usize = 16;
+
+    /// A configuration with a thread per core and no expected length.
     pub fn new(layout: Layout, sample_rate: u32, bit_depth: u8) -> Self {
-        Self { layout, sample_rate, bit_depth, threads: 1, total_frames: None, iir_prediction: true }
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        Self {
+            layout,
+            sample_rate,
+            bit_depth,
+            threads: cores.min(Self::MAX_THREADS),
+            total_frames: None,
+            iir_prediction: true,
+            decorrelation: true,
+        }
     }
 }
 
@@ -65,9 +86,10 @@ pub struct Progress {
 pub struct CancelHandle(Arc<AtomicBool>);
 
 impl CancelHandle {
-    /// Ask the encoder to stop. It notices at the next restart interval
-    /// (about 0.1 s of audio): [`Encoder::write`] and [`Encoder::finish`]
-    /// then return [`Error::Cancelled`].
+    /// Ask the encoder to stop. It notices before it starts on the next
+    /// restart intervals (one per thread, about 0.1 s of audio each):
+    /// [`Encoder::write`] and [`Encoder::finish`] then return
+    /// [`Error::Cancelled`].
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
@@ -144,11 +166,12 @@ pub struct Encoder<W: Write + Seek> {
     /// Access units of the current restart interval, not yet handed over.
     out: Vec<u8>,
     /// Input not yet in an access unit: interleaved 24-bit values. A restart
-    /// interval is coded as a whole, and at least one sample frame is held
-    /// back, because the last access unit of the stream is written
-    /// differently and only `finish` knows which it is.
+    /// interval is coded as a whole, one per thread at a time, and at least
+    /// one sample frame is held back, because the last access unit of the
+    /// stream is written differently and only `finish` knows which it is.
     pending: Vec<i32>,
     tuning: Tuning,
+    threads: usize,
     frames_in: u64,
     access_units: u64,
     /// Per substream, the lossless check of the restart interval before the
@@ -178,7 +201,8 @@ impl<W: Write + Seek> Encoder<W> {
             written: 0,
             out: Vec::with_capacity(64 * 1024),
             pending: Vec::new(),
-            tuning: Tuning { iir: config.iir_prediction },
+            tuning: Tuning { iir: config.iir_prediction, decorrelation: config.decorrelation },
+            threads: config.threads.max(1),
             frames_in: 0,
             access_units: 0,
             lossless: vec![0; format.substreams],
@@ -193,7 +217,9 @@ impl<W: Write + Seek> Encoder<W> {
     }
 
     /// Call `callback` once per restart interval (128 access units, about
-    /// 0.1 s of audio) and once more when the stream is finished.
+    /// 0.1 s of audio) and once more when the stream is finished. With
+    /// several threads the calls come in groups, one group per batch of
+    /// intervals.
     pub fn on_progress(&mut self, callback: impl FnMut(Progress) + Send + 'static) {
         self.progress = Some(Box::new(callback));
     }
@@ -230,16 +256,17 @@ impl<W: Write + Seek> Encoder<W> {
         }
         self.frames_in += (samples.len() / channels) as u64;
 
-        let interval_len = self.format.values_per_au() * MAJOR_SYNC_INTERVAL as usize;
+        // One restart interval per thread at a time.
+        let batch = self.format.values_per_au() * MAJOR_SYNC_INTERVAL as usize * self.threads;
         let pending = std::mem::take(&mut self.pending);
         let mut done = 0;
         let mut result = Ok(());
-        while pending.len() - done > interval_len {
-            result = self.encode_interval(&pending[done..done + interval_len], None);
+        while pending.len() - done > batch {
+            result = self.encode_intervals(&pending[done..done + batch], None);
             if result.is_err() {
                 break;
             }
-            done += interval_len;
+            done += batch;
         }
         self.pending = pending;
         self.pending.drain(..done);
@@ -263,7 +290,7 @@ impl<W: Write + Seek> Encoder<W> {
         let whole = last.len().div_ceil(unit_len) * unit_len;
         let padding = (whole - last.len()) / self.format.channels;
         last.resize(whole, 0);
-        self.encode_interval(&last, Some(padding))?;
+        self.encode_intervals(&last, Some(padding))?;
         self.hand_over()?;
 
         let major_sync = MajorSync::new(&self.format, self.peak).to_bytes();
@@ -288,24 +315,59 @@ impl<W: Write + Seek> Encoder<W> {
         })
     }
 
-    /// Encode one restart interval from `samples`: up to 128 whole access
-    /// units of interleaved 24-bit values. `end_of_stream` is set for the
-    /// last interval of the stream and gives the sample periods of padding at
-    /// its end.
-    fn encode_interval(&mut self, samples: &[i32], end_of_stream: Option<usize>) -> Result<(), Error> {
-        let format = self.format;
-        let spa = format.samples_per_au;
-        // A restart interval begins: the point where a cancel is noticed,
-        // finished units go to the sink, and progress is told.
+    /// Encode `samples`: whole access units of interleaved 24-bit values, at
+    /// most one restart interval per thread. `end_of_stream` is set when the
+    /// stream ends with them and gives the sample periods of padding at
+    /// their end.
+    ///
+    /// The intervals are coded side by side and written in their order.
+    /// Nothing in the coding of one depends on another (`coder.rs`), so the
+    /// stream does not depend on how many threads there are.
+    fn encode_intervals(&mut self, samples: &[i32], end_of_stream: Option<usize>) -> Result<(), Error> {
+        // The point where a cancel is noticed.
         if self.cancel.load(Ordering::Relaxed) {
             self.state = State::Cancelled;
             return Err(Error::Cancelled);
         }
+        let (format, tuning) = (self.format, self.tuning);
+        let interval_len = format.values_per_au() * MAJOR_SYNC_INTERVAL as usize;
+        let intervals: Vec<&[i32]> = samples.chunks(interval_len).collect();
+        let last = intervals.len() - 1;
+        let code = |index: usize| {
+            let padding = if index == last { end_of_stream.unwrap_or(0) } else { 0 };
+            code_substreams(intervals[index], &format, tuning, padding)
+        };
+        let coded: Vec<Vec<CodedSubstream>> = std::thread::scope(|scope| {
+            let code = &code;
+            let others: Vec<_> = (1..intervals.len()).map(|index| scope.spawn(move || code(index))).collect();
+            let first = code(0);
+            std::iter::once(first)
+                .chain(others.into_iter().map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))))
+                .collect()
+        });
+        for (index, substreams) in coded.into_iter().enumerate() {
+            let units = intervals[index].len() / format.values_per_au();
+            self.write_interval(&substreams, units, if index == last { end_of_stream } else { None })?;
+        }
+        Ok(())
+    }
+
+    /// Write one coded restart interval of `units` access units.
+    /// `end_of_stream` is set for the last interval of the stream and gives
+    /// the sample periods of padding at its end.
+    fn write_interval(
+        &mut self,
+        substreams: &[CodedSubstream],
+        units: usize,
+        end_of_stream: Option<usize>,
+    ) -> Result<(), Error> {
+        let format = self.format;
+        let spa = format.samples_per_au;
+        // A restart interval begins: finished units go to the sink, and
+        // progress is told.
         self.hand_over()?;
         self.report_progress((self.access_units * spa as u64).min(self.frames_in));
 
-        let substreams = code_substreams(samples, &format, self.tuning, end_of_stream.unwrap_or(0));
-        let units = samples.len() / format.values_per_au();
         let mut blocks: Vec<_> = substreams.iter().map(|s| s.interval.segments.iter()).collect();
         // One bit of the timing field per restart point, the same in every
         // substream.
@@ -377,7 +439,7 @@ impl<W: Write + Seek> Encoder<W> {
             self.out.extend_from_slice(&unit);
             self.access_units += 1;
         }
-        for (check, sub) in self.lossless.iter_mut().zip(&substreams) {
+        for (check, sub) in self.lossless.iter_mut().zip(substreams) {
             *check = sub.lossless_check;
         }
         Ok(())
@@ -462,7 +524,7 @@ fn code_substreams(samples: &[i32], format: &Format, tuning: Tuning, padding: us
         // 7.1, the 5.1 presentation (`fold.rs`). Each substream's check
         // words are those of the presentation it completes.
         channels @ (6 | 8) => {
-            let fold = Fold::new(samples, channels);
+            let fold = Fold::new(samples, channels, tuning.decorrelation, spa);
             let top = format.substreams - 1;
             (0..format.substreams)
                 .map(|index| {
@@ -470,6 +532,11 @@ fn code_substreams(samples: &[i32], format: &Format, tuning: Tuning, padding: us
                     let own: Vec<i32> =
                         fold.stored.chunks_exact(channels).flat_map(|f| f[first..end].iter().copied()).collect();
                     let steps_below = vec![fold.step; first];
+                    // The step of a channel a matrix writes to is part of
+                    // the presentation: all channels of a downmix, and in
+                    // the last substream the predicted ones.
+                    let own_steps: Vec<Option<u32>> =
+                        (first..end).map(|c| (index != top || fold.predicted[c]).then_some(fold.step)).collect();
                     // 0x31EA is the only word permitted in substream 0;
                     // above it, the word Dolby's encoder writes.
                     let (sync_word, syntax) =
@@ -481,7 +548,7 @@ fn code_substreams(samples: &[i32], format: &Format, tuning: Tuning, padding: us
                             matrix_channels: end,
                             output_shift: fold.shift,
                             steps_below: &steps_below,
-                            own_step: None,
+                            own_steps: &own_steps,
                             bypass: &fold.bypass,
                         };
                         (restore, fold.shift, presentation_words(samples, end))
@@ -493,7 +560,7 @@ fn code_substreams(samples: &[i32], format: &Format, tuning: Tuning, padding: us
                             matrix_channels: end,
                             output_shift: lower.output_shift,
                             steps_below: &steps_below,
-                            own_step: Some(fold.step),
+                            own_steps: &own_steps,
                             bypass: &[],
                         };
                         (downmix, lower.output_shift, presentation_words(&fold.presentation(lower), end))
@@ -512,10 +579,37 @@ fn code_substreams(samples: &[i32], format: &Format, tuning: Tuning, padding: us
                 })
                 .collect()
         }
-        // Mono and stereo: one substream that stores the input as it is.
+        // Mono and stereo: one substream. It stores the input as it is, or
+        // in stereo the first channel and what that does not predict of the
+        // second (`decorrelate.rs`).
         channels => {
-            let plain = Presentation { matrix_channels: channels, ..Presentation::default() };
+            let prediction = (tuning.decorrelation && channels == 2)
+                .then(|| {
+                    let or = |c: usize| samples.iter().skip(c).step_by(2).fold(0, |a, &s| a | s);
+                    // The step both channels share, and the second's own.
+                    let (step, own) = (decorrelate::step_of(or(0) | or(1)), decorrelate::step_of(or(1)));
+                    (or(0) != 0 && or(1) != 0)
+                        .then(|| decorrelate::predict(samples, 2, 1, &[0], step, own, 1, spa).map(|p| (p, step)))
+                })
+                .flatten()
+                .flatten();
+            let step = prediction.as_ref().map_or(0, |p| p.1);
+            let prediction = prediction.map(|p| p.0);
+            let mut stored = Vec::new();
+            let mut plain = Presentation { matrix_channels: channels, ..Presentation::default() };
+            let own_steps = [None, Some(step)];
+            if let Some(p) = &prediction {
+                stored = samples.to_vec();
+                for (frame, &value) in stored.chunks_exact_mut(channels).zip(&p.values) {
+                    frame[p.matrix.dest] = value;
+                }
+                plain.matrices = std::slice::from_ref(&p.matrix);
+                plain.own_steps = &own_steps;
+            }
+            let samples_in = samples;
+            let samples = if prediction.is_some() { &stored[..] } else { samples };
             let interval = coder::encode_interval(samples, channels, spa, tuning, &plain, padding);
+            let samples = samples_in;
             let (max_bits, lossless_check) = presentation_words(samples, channels);
             let max_chan = channels as u32 - 1;
             vec![CodedSubstream {
@@ -678,7 +772,10 @@ mod tests {
     #[test]
     fn cancel_stops_at_the_next_restart_interval() {
         let mut out = Cursor::new(Vec::new());
-        let mut enc = Encoder::new(Config::new(Layout::Mono, 48_000, 24), &mut out).unwrap();
+        // One thread: an interval is coded as soon as the next one begins.
+        let mut config = Config::new(Layout::Mono, 48_000, 24);
+        config.threads = 1;
+        let mut enc = Encoder::new(config, &mut out).unwrap();
         let cancel = enc.cancel_handle();
         enc.write(&vec![0; 6000]).unwrap();
         cancel.cancel();
@@ -689,6 +786,82 @@ mod tests {
         assert!(matches!(enc.write(&vec![0; 6000]), Err(Error::Cancelled)));
         assert!(matches!(enc.write(&[0]), Err(Error::Cancelled)));
         assert!(matches!(enc.finish(), Err(Error::Cancelled)));
+    }
+
+    /// Channels that share a common part, each with noise of its own, loud
+    /// enough that the fold has to make room.
+    fn alike(frames: usize, channels: usize) -> Vec<i32> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |bits: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> (64 - bits)) as i32 - (1 << (bits - 1))
+        };
+        (0..frames)
+            .flat_map(|_| {
+                let common = next(23);
+                (0..channels).map(|c| common / (c as i32 + 1) + next(12)).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_thread_count_writes_the_same_bytes() {
+        // Seven restart intervals and a part of one, so the batches of 2, 3
+        // and 16 threads end in different places.
+        for (layout, channels) in [(Layout::Stereo, 2), (Layout::Surround71, 8)] {
+            let samples = alike(128 * 40 * 7 + 1234, channels);
+            let mut config = Config::new(layout, 48_000, 24);
+            config.threads = 1;
+            let (one, summary) = encode(config.clone(), &samples);
+            assert_eq!(summary.major_syncs, 8);
+            for threads in [2, 3, 16] {
+                config.threads = threads;
+                // Cut the input differently as well.
+                let mut out = Cursor::new(Vec::new());
+                let mut enc = Encoder::new(config.clone(), &mut out).unwrap();
+                for part in samples.chunks(channels * 4099) {
+                    enc.write(part).unwrap();
+                }
+                assert_eq!(enc.finish().unwrap(), summary, "{threads} threads");
+                assert!(out.into_inner() == one, "{channels} channels on {threads} threads");
+            }
+        }
+    }
+
+    #[test]
+    fn progress_and_cancel_work_across_threads() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut config = Config::new(Layout::Mono, 48_000, 24);
+        config.threads = 4;
+        let mut enc = Encoder::new(config, Cursor::new(Vec::new())).unwrap();
+        let log = seen.clone();
+        enc.on_progress(move |p| log.lock().unwrap().push(p.frames_done));
+        let cancel = enc.cancel_handle();
+        // Four intervals are coded at once, when a fifth has begun.
+        enc.write(&vec![0; 5120 * 4]).unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+        enc.write(&[0]).unwrap();
+        // Told as each interval is written, in order.
+        assert_eq!(*seen.lock().unwrap(), [0, 5120, 10_240, 15_360]);
+        cancel.cancel();
+        enc.write(&vec![0; 5120 * 4 - 1]).unwrap();
+        assert!(matches!(enc.write(&[0]), Err(Error::Cancelled)));
+        assert!(matches!(enc.finish(), Err(Error::Cancelled)));
+    }
+
+    #[test]
+    fn decorrelation_makes_alike_channels_smaller() {
+        for (layout, channels) in [(Layout::Stereo, 2), (Layout::Surround51, 6), (Layout::Surround71, 8)] {
+            let samples = alike(128 * 40, channels);
+            let mut config = Config::new(layout, 48_000, 24);
+            let (with, _) = encode(config.clone(), &samples);
+            config.decorrelation = false;
+            let (without, _) = encode(config, &samples);
+            // Without it every channel pays for the common 23 bits.
+            assert!(with.len() * 10 < without.len() * 9, "{channels}: {} against {}", with.len(), without.len());
+        }
     }
 
     #[test]
@@ -707,7 +880,9 @@ mod tests {
                 self.0.seek(pos)
             }
         }
-        let mut enc = Encoder::new(Config::new(Layout::Mono, 48_000, 24), Full(Cursor::new(Vec::new()))).unwrap();
+        let mut config = Config::new(Layout::Mono, 48_000, 24);
+        config.threads = 1;
+        let mut enc = Encoder::new(config, Full(Cursor::new(Vec::new()))).unwrap();
         assert!(matches!(enc.write(&vec![0; 12_000]), Err(Error::Io(_))));
         assert!(matches!(enc.write(&[0]), Err(Error::Aborted)));
         assert!(matches!(enc.finish(), Err(Error::Aborted)));

@@ -30,7 +30,12 @@ Options:
       --channels N    Channels of raw input
       --rate HZ       Sample rate of raw input
       --bits N        Bits per sample of raw input (16, 24 or 32 container)
+      --threads N     Threads to encode with (default: one per core, at
+                      most 16). The stream is the same for any number.
       --no-iir        Predict with FIR filters only (for size comparisons)
+      --no-decorrelation
+                      Do not predict channels from each other (for size
+                      comparisons)
   -V, --version       Print the version
   -h, --help          Print this help
 
@@ -41,12 +46,15 @@ struct Args {
     output: String,
     raw: Option<PcmFormat>,
     iir: bool,
+    decorrelation: bool,
+    threads: Option<usize>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut it = std::env::args().skip(1);
     let (mut input, mut output) = (None, None);
     let (mut raw, mut channels, mut rate, mut bits, mut iir) = (false, None, None, None, true);
+    let (mut decorrelation, mut threads) = (true, None);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match a.as_str() {
@@ -61,6 +69,11 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-o" | "--output" => output = Some(value(&a)?),
             "--raw" => raw = true,
             "--no-iir" => iir = false,
+            "--no-decorrelation" => decorrelation = false,
+            "--threads" => match num(&value(&a)?, &a)? {
+                0 => return Err("--threads needs at least 1".into()),
+                n => threads = Some(n as usize),
+            },
             "--channels" => channels = Some(num(&value(&a)?, &a)?),
             "--rate" => rate = Some(num(&value(&a)?, &a)?),
             "--bits" => bits = Some(num(&value(&a)?, &a)?),
@@ -84,7 +97,7 @@ fn parse_args() -> Result<Option<Args>, String> {
     } else {
         None
     };
-    Ok(Some(Args { input, output, raw, iir }))
+    Ok(Some(Args { input, output, raw, iir, decorrelation, threads }))
 }
 
 fn num(s: &str, name: &str) -> Result<u32, String> {
@@ -134,6 +147,10 @@ fn run(a: &Args) -> Result<(), (u8, String)> {
     let bits = u8::try_from(fmt.bits).unwrap_or(u8::MAX);
     let mut config = Config::new(layout, fmt.sample_rate, bits);
     config.iir_prediction = a.iir;
+    config.decorrelation = a.decorrelation;
+    if let Some(threads) = a.threads {
+        config.threads = threads;
+    }
     config.total_frames = data_bytes.map(|b| b / (u64::from(fmt.container_bytes) * u64::from(fmt.channels)));
 
     let output_error = |e: &dyn std::fmt::Display| (2, format!("{}: {e}", a.output));
