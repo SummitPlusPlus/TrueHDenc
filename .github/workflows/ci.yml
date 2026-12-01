@@ -1,6 +1,9 @@
-# Encoder test bench (docs/ENCODER-PLAN.md, step 0).
+# Encoder test bench (docs/ENCODER-PLAN.md, step 0). docs/CI.md has the
+# rules: what runs when, and what each job costs.
 #
-# Every pull request (and pushes to main): Rust tests on Linux; the Windows
+# Every pull request (and pushes to main): Rust tests on Linux; on a pull
+# request the jobs below only run when their files changed (job "Rust
+# (Linux)" works that out). Nothing runs for changes to docs alone. The Windows
 # build, zipped as thdenc-windows-x64 (a release on a thdenc-v* tag), which
 # must write the same bytes as the Linux build on the corpus (step 8); and
 # the harness on the quick sets (stress, real audio, awkward lengths) with every
@@ -14,13 +17,19 @@
 # soak=true runs that alone).
 name: CI
 
-# Not on every push to a work branch: the repository is private, so runs use
-# Actions minutes (Chris, 2026-11-30). Open a pull request or use "Run workflow".
+# Not on every push to a work branch (a pull request runs it, so a push
+# would only run it twice), and nothing for changes to docs alone.
 on:
   push:
     branches: [main]
     tags: ["thdenc-v*"]
+    paths: &code
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "docs/research/baseline-*/**"   # the harness reads the baseline
   pull_request:
+    paths: *code
   workflow_dispatch:
     inputs:
       full:
@@ -47,11 +56,66 @@ permissions:
   contents: read
 
 jobs:
+  # Also the switchboard: its outputs say which groups of jobs the change
+  # needs. On a push, a tag or "Run workflow" every group runs.
   rust-linux:
     name: Rust (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read   # paths-filter lists the pull request's files
+    outputs:
+      encoder: ${{ steps.groups.outputs.encoder }}
+      app: ${{ steps.groups.outputs.app }}
+      tools: ${{ steps.groups.outputs.tools }}
     steps:
       - uses: actions/checkout@v4
+      - id: changes
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          # encoder: what thdenc's bytes, its Windows build or the harness
+          # depend on. thdenc has no crates.io dependencies, so Cargo.lock is
+          # left out; for a change to [profile] in Cargo.toml use "Run workflow".
+          filters: |
+            encoder:
+              - "encoder/**"
+              - "tools/thdcheck/**"
+              - "tests/*.py"
+              - "tests/reference/**"
+              - "scripts/same-bytes.py"
+              - "scripts/build-candidates.sh"
+              - "scripts/build-ffmpeg-linux.sh"
+              - "scripts/ffmpeg-config.sh"
+              - "patches/**"
+              - "ffmpeg"
+              - "rust-toolchain*"
+              - "docs/research/baseline-*/**"
+              - ".github/workflows/ci.yml"
+            app:
+              - "app/**"
+              - "app-core/**"
+              - "tests/remux/**"
+              - "Cargo.lock"
+              - "Cargo.toml"
+              - "rust-toolchain*"
+              - ".github/workflows/ci.yml"
+            tools:
+              - "ffmpeg"
+              - "patches/**"
+              - "scripts/*ffmpeg*"
+              - "scripts/fetch-mkvmerge-windows.sh"
+              - ".github/workflows/ci.yml"
+      - id: groups
+        env:
+          PR: ${{ github.event_name == 'pull_request' }}
+          ENCODER: ${{ steps.changes.outputs.encoder }}
+          APP: ${{ steps.changes.outputs.app }}
+          TOOLS: ${{ steps.changes.outputs.tools }}
+        run: |
+          if [ "$PR" != true ]; then ENCODER=true APP=true TOOLS=true; fi
+          { echo "encoder=${ENCODER:-false}"; echo "app=${APP:-false}"; echo "tools=${TOOLS:-false}"; } | tee -a "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -75,8 +139,10 @@ jobs:
 
   same-bytes-linux:
     name: Same bytes (Linux half)
-    needs: [ffmpeg]
+    needs: [rust-linux, ffmpeg]
+    if: needs.rust-linux.outputs.encoder == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       corpus: ${{ steps.key.outputs.corpus }}
     steps:
@@ -121,6 +187,7 @@ jobs:
     name: Windows build
     needs: [same-bytes-linux]
     runs-on: windows-latest
+    timeout-minutes: 40
     permissions:
       contents: write   # the release on a thdenc-v* tag
     steps:
@@ -185,7 +252,12 @@ jobs:
 
   ffmpeg:
     name: FFmpeg n9.1 (pinned)
+    needs: [rust-linux]
+    if: >-
+      needs.rust-linux.outputs.encoder == 'true' || needs.rust-linux.outputs.app == 'true' ||
+      needs.rust-linux.outputs.tools == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       key: ${{ steps.key.outputs.key }}
     steps:
@@ -206,7 +278,10 @@ jobs:
 
   candidates:
     name: Comparison encoders and decoders
+    needs: [rust-linux]
+    if: needs.rust-linux.outputs.encoder == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -220,8 +295,10 @@ jobs:
 
   harness:
     name: Harness
-    needs: [ffmpeg, candidates]
+    needs: [rust-linux, ffmpeg, candidates]
+    if: needs.rust-linux.outputs.encoder == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.full && 180 || 90 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -289,7 +366,7 @@ jobs:
   long-stream:
     name: Two-hour 7.1 stream
     if: github.event_name == 'workflow_dispatch' && inputs.long
-    needs: [ffmpeg, candidates]
+    needs: [rust-linux, ffmpeg, candidates]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
