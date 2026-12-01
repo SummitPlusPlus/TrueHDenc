@@ -20,8 +20,8 @@ hold, or the script exits 1 and names the case and the reason:
     order of the source; both must hold exactly the source's channels;
   * every presentation decodes to the same PCM in FFmpeg, truehdd and thdcheck,
     and all three returned it;
-  * thdcheck reports no error and only warnings named in --allow-warnings
-    (by default the two that step 6 of the plan removes);
+  * thdcheck reports no error and no warning (--allow-warnings can name
+    warnings to accept; since step 6 of the plan none is accepted);
   * `truehdd verify` reports nothing at all. Its verdict "conformant_off_disc"
     with no diagnostic is accepted and listed: it says the stream is
     conformant but its layout and sample rate are on no disc format (5.1 at
@@ -56,13 +56,9 @@ A case the encoder refuses passes when it had to be refused: audio that cannot
 fit TrueHD's 18 Mbit/s even uncompressed-size-wise (full-scale noise, with
 channels x rate x bits above the limit), refused with that message, and 7.1
 above 96 kHz, which no disc format carries, refused with its own message.
-
-One kind of refusal is listed apart and passes until step 6 of the plan:
-full-scale noise whose PCM alone is above 90 % of 18 Mbit/s (7.1 at 88.2 kHz
-and 24 bits is 16.9 Mbit/s). It would fit on average, but until the encoder
-writes Dolby's arrival schedule every access unit has to stay below the limit
-on its own, and the one with the restart headers does not
-(docs/research/step3-surround-fold.md, section 4).
+Since step 6 the decoder's buffer carries what a single access unit cannot
+(docs/research/step6-timing-and-buffers.md), so noise below the limit, such
+as 7.1 at 88.2 kHz and 24 bits (16.9 Mbit/s), must be encoded.
 
 The script also prints, for every set, our total size against FFmpeg's and
 against hz-mlp's (harlettizer) over the cases each of them encoded losslessly.
@@ -74,7 +70,8 @@ import gzip
 import json
 import sys
 
-STEP6_WARNINGS = "timing.dee-schedule,timing.peak-mismatch"
+# Warnings a case may have and still pass: none since step 6.
+ALLOWED_WARNINGS = ""
 # Largest distance of a 5.1 stream's stereo presentation from the documented
 # downmix, in steps of the input's precision: one floor in the fold, one in
 # the downmix gain, and one more of each when a bypassed LSB halves the fold.
@@ -103,9 +100,6 @@ def reasons(r: dict, allowed: set[str]) -> tuple[list[str], list[str]]:
         raw_rate = r.get("channels", 0) * r.get("rate", 0) * r.get("bits", 0)
         if "exceeds the 18 Mbit/s limit" in log and "white" in r["case"] and raw_rate > 18_000_000:
             return bad, [f"refused: {raw_rate / 1e6:.1f} Mbit/s of noise cannot fit 18 Mbit/s"]
-        if "exceeds the 18 Mbit/s limit" in log and "white" in r["case"] and raw_rate > 0.9 * 18_000_000:
-            return bad, [f"refused until step 6: {raw_rate / 1e6:.1f} Mbit/s of noise leaves no room for the access "
-                         "unit with the restart headers under the placeholder schedule"]
         if "TrueHD carries 7.1 up to 96000 Hz" in log and r["layout"] == "7.1" and r.get("rate", 0) > 96_000:
             return bad, [f"refused: 7.1 at {r['rate']} Hz is on no disc format"]
         return [f"not encoded: {log.strip()[-200:]}"], notes
@@ -174,7 +168,7 @@ def main() -> int:
     ap.add_argument("results", help="results.json or results.json.gz written by harness.py")
     ap.add_argument("--encoder", default="thdenc")
     ap.add_argument("--layouts", required=True, help="comma-separated layouts the gate covers")
-    ap.add_argument("--allow-warnings", default=STEP6_WARNINGS,
+    ap.add_argument("--allow-warnings", default=ALLOWED_WARNINGS,
                     help="comma-separated thdcheck rules that may warn [%(default)s]")
     a = ap.parse_args()
 

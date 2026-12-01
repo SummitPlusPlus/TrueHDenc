@@ -215,7 +215,7 @@ rules! {
     TIMING_CONSTANT_DELAY = ("timing.constant-delay-flag", Error, Dolby2018, "Table 12",
         "flags bit 15 says the FIFO delay is constant, so it must be");
     TIMING_DEE = ("timing.dee-schedule", Warning, DeeProfile, "docs/research/strict-checker.md",
-        "each access unit should arrive as late as the peak rate and its presentation time allow, as in Dolby's encoder");
+        "each access unit should arrive as late as the peak rate and its presentation time allow, as in Dolby's encoder, but never less than a quarter frame before the next");
     // ---- presentations
     FOLD_RAW = ("fold.not-a-downmix", Warning, DeeProfile, "docs/research/phase1-findings.md §1",
         "a lower presentation should be a downmix of the higher one, not its first channels unchanged");

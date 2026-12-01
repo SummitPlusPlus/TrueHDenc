@@ -4,7 +4,7 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it; 2026-12-01, encoder step 5: `thdenc` streams are smaller and are encoded on several cores, no mark changed).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it; 2026-12-01, encoder step 5: `thdenc` streams are smaller and are encoded on several cores, no mark changed; encoder step 6: Dolby's arrival schedule and decoder buffers, loud high-rate audio no longer refused unless it exceeds 18 Mbit/s for good, no mark changed).
 
 ## Targets
 
@@ -117,4 +117,18 @@ Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, A
   `docs/research/step5-size-and-speed.md`). What
   can be decoded or encoded did not change, so no mark changes; the 🔧 7.1
   marks still wait for the Arc and for the app to call `thdenc`.
+- `thdenc` after step 6: every access unit arrives as Dolby's encoder would
+  send it, with the lowest peak rate that keeps the decoder's delay within
+  75 ms and each decoder's buffer within its size. Loud 24-bit 7.1 at 88.2
+  and 96 kHz and 5.1 at 176.4 and 192 kHz are no longer refused for one
+  large access unit: only audio that needs more than 18 Mbit/s for longer
+  than the buffer can carry is refused (full-scale noise, never real
+  audio), with a message saying so. Mix levels in the metadata as Dolby
+  writes them; dialogue levels stay at "no level change"; still no DRC.
+  Verified with `thdcheck` (PASS with no warning, every unit on Dolby's
+  schedule), `truehdd verify` (silent) and FFmpeg's MAT packer (no warning)
+  on the corpus and on a two-hour 7.1 stream made of the real clips
+  (`scripts/long-stream.sh`), which FFmpeg also decodes bit for bit
+  (`docs/research/step6-timing-and-buffers.md`). The 🔧 7.1 marks still
+  wait for the Arc and for the app to call `thdenc`.
 - (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.

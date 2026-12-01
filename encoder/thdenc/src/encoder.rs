@@ -12,6 +12,7 @@ use crate::fold::Fold;
 use crate::format::{Format, Layout, MAJOR_SYNC_INTERVAL};
 use crate::matrix::Syntax;
 use crate::restart::{HiresTiming, RestartHeader, SyncWord};
+use crate::schedule::{DecoderBuffer, Schedule};
 use crate::sync::MajorSync;
 use crate::unit;
 use crate::Error;
@@ -118,12 +119,19 @@ pub struct Summary {
     /// Largest access unit in bytes.
     pub largest_access_unit: u32,
     /// `peak_data_rate` as written into every major sync, in units of 1/16
-    /// bit per sample period.
+    /// bit per sample period: the lowest rate that delivers every access
+    /// unit within 75 ms of its playback and within the decoders' buffers.
     pub peak_data_rate: u32,
     /// The same rate in bits per second.
     pub peak_bits_per_second: u64,
     /// Longest time an access unit waits in the decoder's FIFO, in samples.
     pub fifo_delay_samples: u32,
+    /// Access units sent ahead of their frame, because the peak rate does
+    /// not deliver them in one frame.
+    pub held_back_access_units: u64,
+    /// The buffer each decoder (2ch, and 6ch and 8ch where the stream has
+    /// presentations of their own for them) needs, with its limit.
+    pub decoder_buffers: Vec<DecoderBuffer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,8 +188,8 @@ pub struct Encoder<W: Write + Seek> {
     hires: HiresTiming,
     /// Stream offsets of every `major_sync_info()`.
     major_sync_offsets: Vec<u64>,
-    /// Highest rate any access unit needs so far, see `encode_unit`.
-    peak: u32,
+    /// Sizes of the units written, for the arrival schedule.
+    schedule: Schedule,
     largest_unit: usize,
     progress: Option<ProgressFn>,
     cancel: Arc<AtomicBool>,
@@ -208,7 +216,7 @@ impl<W: Write + Seek> Encoder<W> {
             lossless: vec![0; format.substreams],
             hires: HiresTiming::new(),
             major_sync_offsets: Vec::new(),
-            peak: 0,
+            schedule: Schedule::new(&format),
             largest_unit: 0,
             progress: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -293,10 +301,17 @@ impl<W: Write + Seek> Encoder<W> {
         self.encode_intervals(&last, Some(padding))?;
         self.hand_over()?;
 
-        let major_sync = MajorSync::new(&self.format, self.peak).to_bytes();
+        // The second phase: the peak rate and the arrival times that need
+        // the whole stream (`schedule.rs`).
+        let (solved, delays) = self.schedule.solve()?;
+        let major_sync = MajorSync::new(&self.format, solved.peak_data_rate).to_bytes();
         for &offset in &self.major_sync_offsets {
             self.sink.seek(SeekFrom::Start(self.base + offset))?;
             self.sink.write_all(&major_sync)?;
+        }
+        for (offset, header) in self.schedule.patches(&delays) {
+            self.sink.seek(SeekFrom::Start(self.base + offset))?;
+            self.sink.write_all(&header)?;
         }
         self.sink.seek(SeekFrom::Start(self.base + self.written))?;
         self.sink.flush()?;
@@ -309,9 +324,11 @@ impl<W: Write + Seek> Encoder<W> {
             major_syncs: self.major_sync_offsets.len() as u64,
             bytes: self.written,
             largest_access_unit: self.largest_unit as u32,
-            peak_data_rate: self.peak,
-            peak_bits_per_second: u64::from(self.peak) * u64::from(self.format.sample_rate) / 16,
-            fifo_delay_samples: self.format.samples_per_au as u32,
+            peak_data_rate: solved.peak_data_rate,
+            peak_bits_per_second: u64::from(solved.peak_data_rate) * u64::from(self.format.sample_rate) / 16,
+            fifo_delay_samples: solved.max_delay,
+            held_back_access_units: solved.held_back,
+            decoder_buffers: solved.buffers,
         })
     }
 
@@ -376,11 +393,9 @@ impl<W: Write + Seek> Encoder<W> {
             let major = index == 0;
             // Timing. output_timing is the sample number of the unit's first
             // sample (2018, §4.7.2), so the stream starts at sample 0. Every
-            // unit arrives exactly one access unit before it is played: the
-            // placeholder schedule of docs/ENCODER-PLAN.md step 1, which is
-            // also what Dolby's schedule gives whenever the declared peak
-            // rate holds no unit back
-            // (docs/research/step1-bitstream-core.md §3).
+            // unit is written to arrive one access unit before it is played,
+            // which is Dolby's schedule wherever the peak rate holds no unit
+            // back; `finish` corrects the others (`schedule.rs`).
             let sample_number = self.access_units * spa as u64;
             let output_timing = sample_number as u16;
             let input_timing = output_timing.wrapping_sub(spa as u16);
@@ -416,22 +431,20 @@ impl<W: Write + Seek> Encoder<W> {
             }
 
             // The peak rate is not known yet. The limit stands in until
-            // `finish` writes the real value, so that an unfinished stream
-            // stays legal.
+            // `finish` writes the real value.
             let major_sync = major.then(|| MajorSync::new(&format, format.peak_limit).to_bytes());
             let unit = unit::assemble(input_timing, major_sync.as_ref(), &segments)
                 .ok_or(Error::AccessUnitTooLarge { access_unit: self.access_units })?;
-            // The rate this unit needs: its bits over the time until the next
-            // unit arrives, one frame later. The last unit has no successor
-            // and Dolby's rate limit exempts it (2018, §2.7), but it is
-            // counted the same way here, so that the declared peak covers
-            // every unit. truehdd's verifier expects that of the last unit
-            // too.
-            let rate = format.rate_of(unit.len() / 2, spa);
-            if rate > format.peak_limit {
-                return Err(Error::DataRateTooHigh { access_unit: self.access_units });
+            // What a decoder of each presentation reads of the unit: the
+            // header, the major sync, and the directory entries and segments
+            // of the substreams it decodes.
+            let mut words = [0u16; 3];
+            let mut bytes = unit.len() - segments.iter().map(|s| s.len() + 2).sum::<usize>();
+            for (word, segment) in words.iter_mut().zip(&segments) {
+                bytes += segment.len() + 2;
+                *word = (bytes / 2) as u16;
             }
-            self.peak = self.peak.max(rate);
+            self.schedule.push(unit[0], &words[..segments.len()])?;
             self.largest_unit = self.largest_unit.max(unit.len());
             if major {
                 self.major_sync_offsets.push(self.written + self.out.len() as u64 + 4);
@@ -653,6 +666,37 @@ mod tests {
         v
     }
 
+    /// Every unit arrives as Dolby's encoder would send it
+    /// (`schedule.rs`), within 75 ms at 48 kHz, and its check nibble holds.
+    fn assert_schedule(stream: &[u8], spa: i64, substreams: usize, peak: u32, max_delay: u32) {
+        let u = units(stream);
+        // The first unit arrives at most 75 ms before sample 0.
+        let mut its = vec![i64::from(u16::from_be_bytes([stream[2], stream[3]]) as i16)];
+        for &(pos, _, _) in &u[1..] {
+            let t = u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]);
+            let prev = *its.last().unwrap();
+            its.push(prev + i64::from(t.wrapping_sub(prev as u16)));
+        }
+        // output_timing is 0 in the first unit.
+        let out = |n: usize| n as i64 * spa;
+        let mut longest = 0;
+        for (n, &(pos, len, major)) in u.iter().enumerate() {
+            let delay = out(n) - its[n];
+            assert!(delay >= spa && delay <= 3600, "unit {n}: delay {delay}");
+            longest = longest.max(delay);
+            let dur = ((len as i64 / 2 * 256) + i64::from(peak) - 1) / i64::from(peak);
+            if n + 1 < u.len() {
+                assert_eq!(its[n], (out(n) - spa).min(its[n + 1] - dur.max(spa / 4)), "unit {n}");
+            } else {
+                assert_eq!(delay, spa.max(dur));
+            }
+            let dir = pos + 4 + if major { 28 } else { 0 };
+            let x = stream[pos..pos + 4].iter().chain(&stream[dir..dir + 2 * substreams]).fold(0u8, |x, &b| x ^ b);
+            assert_eq!((x >> 4) ^ (x & 0xF), 0xF, "check nibble of unit {n}");
+        }
+        assert_eq!(longest, i64::from(max_delay));
+    }
+
     #[test]
     fn stream_shape_for_stereo() {
         let frames = 128 * 40 * 2 - 33;
@@ -672,17 +716,12 @@ mod tests {
         let largest = u.iter().map(|&(_, len, _)| len).max().unwrap();
         assert!(largest < 250, "{largest}");
         assert_eq!(s.largest_access_unit as usize, largest);
-        // input_timing runs one frame behind the sample number.
-        for (i, &(pos, _, _)) in u.iter().enumerate() {
-            let it = u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]);
-            assert_eq!(it, (i as u16).wrapping_mul(40).wrapping_sub(40));
-        }
-        // Every major sync declares the rate of the largest unit.
-        assert_eq!(s.peak_data_rate, (largest as u32 / 2 * 256).div_ceil(40));
+        // Every major sync declares the peak the schedule was made for.
         for &(pos, _, _) in u.iter().step_by(128) {
             let peak = u16::from_be_bytes([stream[pos + 18], stream[pos + 19]]) & 0x7FFF;
             assert_eq!(u32::from(peak), s.peak_data_rate);
         }
+        assert_schedule(&stream, 40, 1, s.peak_data_rate, s.fifo_delay_samples);
         assert_eq!(s.peak_bits_per_second, u64::from(s.peak_data_rate) * 3000);
     }
 

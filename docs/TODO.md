@@ -47,8 +47,17 @@ The project's open work. Tick an item off in the same PR that finishes it.
       findings in `docs/research/step4-seven-one.md`. Phase B is complete. Step 5
       (channels predicted from each other inside the folds, jumps coded around,
       restart intervals on several cores) done; 0.904 × Dolby's size on its own 7.1
-      reference, findings in `docs/research/step5-size-and-speed.md`. Each
+      reference, findings in `docs/research/step5-size-and-speed.md`. Step 6 (Dolby's
+      arrival schedule, peak rate, decoder buffers, mix levels) done; findings in
+      `docs/research/step6-timing-and-buffers.md`. Phase C is complete. Each
       step's thread fills in the step log at the end of that file.
+- [ ] Chris to decide (step 6 §6 and §9): should the stereo downmixes carry a dialogue
+      level that brings them back to the loudness of the full mix, as Dolby's 7.1 title
+      does (+6 dB there; ours would be +10 dB for 7.1 and +8 dB for 5.1)? Without DRC a
+      decoder that applies it could clip loud passages, so it stays off for now.
+- [ ] Next Arc kit (step 8): our streams now keep up to 75 ms in the decoder's FIFO,
+      Dolby's 7.1 reference 18 ms. Include a loud passage so the Arc sees units held
+      back near 75 ms; a shorter delay target is a one-line change if it minds.
 - [ ] Optional second size pass for 7.1 (Chris decides; the size gate of step 5 is met
       without it): our 7.1 with both downmixes is 1.9 % and 3.2 % larger than hz-mlp's
       7.1 without any on two of three real clips. The open points are listed in

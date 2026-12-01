@@ -134,17 +134,7 @@ fn judge(what: &str, stream: &[u8], samples: &[i32], channels: usize, bits: u8) 
     let report = check(stream, &Options::default());
     let frames = samples.len() / channels;
     let units = frames.div_ceil(40 << (stream[8] >> 4 & 3));
-    // One corner is not clean until the real arrival schedule exists
-    // (docs/ENCODER-PLAN.md step 6): the declared peak rate covers every
-    // access unit, the last one included, while the checker does not count
-    // the last unit towards the rate a stream reaches. When the last unit is
-    // the largest of the stream (it carries the end-of-stream marker, and
-    // sometimes a major sync), the checker says that the peak is never
-    // reached.
-    let warnings = report.rule_ids(Severity::Warning);
-    let clean = report.verdict() == Verdict::Pass
-        || (report.count_severity(Severity::Error) == 0 && warnings == ["timing.peak-mismatch"]);
-    assert!(clean, "{what}\n{}", report.to_text(what));
+    assert!(report.verdict() == Verdict::Pass, "{what}\n{}", report.to_text(what));
 
     let decoded = report.facts.iter().find(|(k, _)| k.starts_with("Decoded presentations")).expect("decoded");
     let Value::List(presentations) = &decoded.1 else { panic!("not a list") };
@@ -246,12 +236,31 @@ fn every_rate_layout_and_bit_depth() {
     }
 }
 
+/// Encode `samples` and return the error, from `write` or `finish`.
+fn refusal(config: Config, samples: &[i32]) -> thdenc::Error {
+    let mut enc = Encoder::new(config, Cursor::new(Vec::new())).unwrap();
+    match enc.write(samples) {
+        Err(e) => e,
+        Ok(()) => enc.finish().expect_err("refused"),
+    }
+}
+
 #[test]
 fn audio_that_cannot_fit_18_mbit_is_refused() {
-    let samples = signal(Signal::Noise, 4000, 6, 24, 5);
-    let mut enc = Encoder::new(Config::new(Layout::Surround51, 192_000, 24), Cursor::new(Vec::new())).unwrap();
-    enc.write(&samples).unwrap();
-    assert!(matches!(enc.finish(), Err(thdenc::Error::DataRateTooHigh { access_unit: 0 })));
+    // Six channels of full-scale noise at 192 kHz are 27.6 Mbit/s. The
+    // decoder's buffer carries a short burst of that (20 ms
+    // here), but not one second.
+    let config = || Config::new(Layout::Surround51, 192_000, 24);
+    judge(
+        "5.1 noise burst at 192 kHz",
+        &encode_with(config(), &signal(Signal::Noise, 3_840, 6, 24, 5)),
+        &signal(Signal::Noise, 3_840, 6, 24, 5),
+        6,
+        24,
+    );
+    let error = refusal(config(), &signal(Signal::Noise, 192_000, 6, 24, 5));
+    assert!(matches!(error, thdenc::Error::DataRateTooHigh { access_unit } if access_unit > 100), "{error:?}");
+    assert!(error.to_string().contains("exceeds the 18 Mbit/s limit"));
 }
 
 #[test]
@@ -263,11 +272,10 @@ fn seven_one_above_96_khz_is_refused() {
             Err(thdenc::Error::SampleRateTooHighForLayout { layout: Layout::Surround71, sample_rate }) if sample_rate == rate
         ));
     }
-    // Eight channels of full-scale noise at 96 kHz are 18.4 Mbit/s.
-    let samples = signal(Signal::Noise, 4000, 8, 24, 5);
-    let mut enc = Encoder::new(Config::new(Layout::Surround71, 96_000, 24), Cursor::new(Vec::new())).unwrap();
-    enc.write(&samples).unwrap();
-    assert!(matches!(enc.finish(), Err(thdenc::Error::DataRateTooHigh { access_unit: 0 })));
+    // Eight channels of full-scale noise at 96 kHz are 18.4 Mbit/s, more
+    // than TrueHD carries, for as long as the noise lasts.
+    let error = refusal(Config::new(Layout::Surround71, 96_000, 24), &signal(Signal::Noise, 192_000, 8, 24, 5));
+    assert!(matches!(error, thdenc::Error::DataRateTooHigh { .. }), "{error:?}");
 }
 
 #[test]
