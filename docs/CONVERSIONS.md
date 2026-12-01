@@ -107,11 +107,14 @@ Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, A
   on real audio every mono, stereo and 5.1 stream is smaller than FFmpeg's
   and hz-mlp's. The 7.1 of a DTS-HD MA clip is 2.6 % smaller than hz-mlp's
   7.1 (which has no downmix), the Dolby reference and the DTS:X bed 1.9 %
-  and 3.2 % larger. A minute of 7.1 at 48 kHz takes 4.8 to 5.3 s on four
+  and 3.2 % larger. A minute of 7.1 at 48 kHz takes 5.0 to 5.7 s on four
   cores. Verified on the whole local corpus (196 encoded cases in mono,
   stereo, 5.1 and 7.1, 14 of them real clips): `thdcheck` PASS with no
-  warning and bit for bit in FFmpeg n9.1; the harness with truehdd and the
-  downmix limits runs in CI (`docs/research/step5-size-and-speed.md`). What
+  warning and bit for bit in FFmpeg n9.1; and with `tests/harness.py` and
+  `tests/gate.py` on every 5.1 and 7.1 case (121 of 121: all three decoders
+  agree on every presentation, the stereo downmixes are within 3.2 and the
+  5.1 downmix within 3.0 input steps of the documented ones;
+  `docs/research/step5-size-and-speed.md`). What
   can be decoded or encoded did not change, so no mark changes; the 🔧 7.1
   marks still wait for the Arc and for the app to call `thdenc`.
 - (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.

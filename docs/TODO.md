@@ -54,7 +54,7 @@ The project's open work. Tick an item off in the same PR that finishes it.
       7.1 without any on two of three real clips. The open points are listed in
       `docs/research/step5-size-and-speed.md` §6 and §8.
 - [ ] Measure the encoder's speed on a machine with 8 cores (step 5's target is 12 ×
-      real time for 7.1 at 48 kHz on 8 threads; four cores reach 11.3 to 12.4 ×).
+      real time for 7.1 at 48 kHz on 8 threads; four cores reach 10.6 to 12.0 ×).
 - [ ] Early Arc check of our own 7.1 and 5.1 (Chris, about 15 minutes): the kit is in
       the project files under `arc-check-step4/`, the result sheet in
       `docs/research/arc-check-step4/RESULT-SHEET.md`. Clip 4 is the loud 24-bit

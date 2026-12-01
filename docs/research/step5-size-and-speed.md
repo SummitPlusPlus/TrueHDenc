@@ -70,8 +70,8 @@ room for only two predictions in the last substream of 7.1. What is built:
   stream's own check words describe what a decoder computes). The fold now
   computes every lower presentation and, where a channel leaves the 24 bits,
   stores that channel without prediction for the interval, which the lower
-  presentations scale exactly. Two test signals changed size by it (7.1
-  squares, about 1 % and 5 % larger); no real clip did.
+  presentations scale exactly. Only the square-wave test signals in 7.1
+  changed by it; no real clip did.
 
 In theory the order costs nothing: for sources without memory, predicting
 every channel from all the ones before it leaves the same total as any other
@@ -96,6 +96,19 @@ estimate: the channel is coded "the short way" as it is and as the prediction
 leaves it (one order-8 filter per stretch, real integer residuals, the
 cheapest code per block), and the prediction is taken when it saves at least
 200 bits and 0.5 % of the channel. A matrix costs 30 to 150 bits.
+
+The short way has to follow the coder where the audio jumps (§4): the block
+with the jump without a filter, the rest also tried with the steady
+predictors. Before it did, a square wave was priced at many times its real
+cost, every prediction of it looked like a gain, and the in-phase square in
+5.1 came out at 612,198 bytes where 248,474 are needed without any
+prediction. Now it is 213,178 (hz-mlp 350,830).
+
+Encoded with and without prediction (`--no-decorrelation`), the 196 local
+cases come to 0.892 (5.1), 0.875 (7.1) and 0.949 (stereo) of their size
+without. 11 test signals are larger with it, by at most 0.92 % (tones, DC,
+LSB noise at 16 bits: gains near the threshold that the coder proper does
+not confirm); no real clip is.
 
 Two details that cost a debugging round each:
 
@@ -155,14 +168,17 @@ two runs:
 
 | Threads | DTS-HD MA 7.1 | Dolby 7.1 reference |
 |---|---|---|
-| 1 | 15.6 s (3.8 × real time) | 17.3 s (3.4 ×) |
-| 2 | 8.9 s (6.7 ×) | 10.1 s (5.9 ×) |
-| 4 | 4.8 s (12.4 ×) | 5.3 s (11.3 ×) |
-| 8 (on 4 cores) | 4.8 s (12.3 ×) | 5.3 s (11.3 ×) |
+| 1 | 15.7 s (3.8 × real time) | 19.1 s (3.1 ×) |
+| 2 | 9.8 s (6.1 ×) | 10.7 s (5.6 ×) |
+| 4 | 5.3 s (11.2 ×) | 5.7 s (10.6 ×) |
+| 8 (on 4 cores) | 5.0 s (12.0 ×) | 5.6 s (10.6 ×) |
 
-The gate asks for 12 × on 8 threads. Four cores reach 11.3 to 12.4 ×; a
-machine with 8 cores was not available, so the gate is met on one clip and
-within 6 % on the other with half the cores it allows. Where the time goes
+The gate asks for 12 × on 8 threads. Four cores reach 10.6 to 12.0 ×; a
+machine with 8 cores was not available, so the gate is reached on one clip
+and missed by 12 % on the other with half the cores it allows. Runs on this
+shared machine vary by about 10 % (an earlier pair of runs of the same code
+gave 12.4 and 11.3 ×). Whether 8 real cores give 12 × on every clip is not
+measured. Where the time goes
 on one thread (DTS-HD MA 7.1): FIR-only coding without channel prediction
 5.3 s, IIR candidates 6.3 s more, channel prediction 4.7 s more (step 4:
 10.7 to 13.5 s for the same minute).
@@ -210,11 +226,11 @@ Totals against hz-mlp: mono 0.982, stereo 0.981, 5.1 0.980 (smaller on 4 of
   and none larger than a stream of FFmpeg's that holds the audio (its 14 to
   24 bytes for inputs of 1 to 41 samples are shorter than one major sync).
 - Test signals, 5.1 and 7.1: larger than hz-mlp where every channel is the
-  same signal at full scale (in-phase noise, sine and square, "correlated":
-  1.5 to 5.5 × hz-mlp), on sparse signals (impulses, tone bursts, DC, LSB
-  noise: 1.03 to 2.0 ×) and on 7.1 silence (83,968 against 60,210 bytes: the
-  third substream's framing). Smaller in total on the `rates` sets (0.90) and on
-  `core` 5.1 (0.93). No film has full-scale identical channels; this is the
+  same signal at full scale (in-phase noise and sine, "correlated", and in
+  7.1 the in-phase square: 1.2 to 5.5 × hz-mlp), on sparse signals (impulses,
+  tone bursts, DC, LSB noise: 1.03 to 2.0 ×) and on 7.1 silence (83,968
+  against 60,210 bytes: the third substream's framing). Smaller in total on
+  the `rates` sets (0.90 and 0.91) and on `core` 5.1 (0.92). No film has full-scale identical channels; this is the
   price of a downmix that can never overload, plus the two limits below.
 
 **What the folds still cost, and what was tried:**
@@ -233,9 +249,10 @@ Totals against hz-mlp: mono 0.982, stereo 0.981, 5.1 0.980 (smaller on 4 of
   leaves 9 bits of residual at full scale. Two changes were tried at the end
   of this step and not kept: taking the number of halvings that saves most instead of
   the fewest that pay (film audio unchanged within 60 bytes; the in-phase
-  square in 7.1 854,702 → 371,070 bytes as measured before the fix of §2's
-  last point, in-phase noise 2,295,324 → 2,968,322, because the second matrix of each sum takes the budget of
-  another prediction), and leaving out predictors whose weight would pass the
+  square in 7.1 854,702 → 371,070 bytes as measured before the two fixes
+  for square waves in §2 and §3, in-phase noise 2,295,324 → 2,968,322,
+  because the second matrix of each sum takes the budget of another
+  prediction), and leaving out predictors whose weight would pass the
   limit and fitting again (film audio up to 0.07 % larger, test signals
   mixed). A fit that knows the limits and the matrix budget from the start is
   the open work here; it only matters for such test signals.
@@ -245,8 +262,10 @@ and 7.1, 14 of them real clips): `thdcheck` PASS with no error and no
 warning, and FFmpeg n9.1 decodes every stream to the source bit for bit. The
 harness and `tests/gate.py` (all three decoders, `truehdd verify`, MAT
 packing, the downmix limits of 4 and 8 input steps) were run on every 5.1
-and 7.1 case and on the quick sets; their result is in the step log of
-`docs/ENCODER-PLAN.md`. A lesson for later steps: only the harness compares
+and 7.1 case with the final encoder: 61 of 61 in 5.1 (59 encoded, stereo
+downmix within 2.24 input steps) and 60 of 60 in 7.1 (52 encoded, stereo
+within 3.18 and 5.1 within 3.0 input steps; step 4 had 1.96 and 2.5, the
+predictions add a rounding). The refusals are those of step 4. A lesson for later steps: only the harness compares
 the lower presentations with the documented downmix, so a change to the
 folds is not checked until it has run.
 
