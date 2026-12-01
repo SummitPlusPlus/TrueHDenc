@@ -168,6 +168,29 @@ From sources:
 - **Playback.** Balling (doom9, June 2026): without the reverse-engineered
   HMAC a self-encoded Atmos track "will not play on AVRs". See section 6.
 
+What users report about real fan tracks (added after Chris asked, same day).
+Only search-engine summaries of release comments were available, because
+nima4k.org, xrel.to and heimkinoverein.de don't resolve from the cloud
+session. Treat these as anecdotes:
+
+- **English voices left over.** On one "Atmos Dubbed" release (Alarmstufe:
+  Rot, 1992), commenters say the Atmos plays without problems, but one lists
+  timestamps where English speech is still audible in the German Atmos track,
+  in the surround back and front channels, and another recommends the German
+  stereo track instead.
+- **Only the centre replaced.** On an Avatar: The Way of Water release, a
+  commenter calls the German Atmos mixes from another board "largely
+  unusable", because mostly only the German centre channel was mixed into the
+  English TrueHD Atmos. That release itself shipped English Atmos plus the
+  official German DD+ 7.1 instead.
+- **Suspected AI artefacts.** A blog on AI in Atmos mastering says forum
+  listeners have spotted Atmos versions made by AI separation "due to peculiar
+  artifacts" (no release named).
+- **Dialogue is harder than vocals.** Gaudio Lab (a vendor) notes that generic
+  models treat singing and speech alike, and that bleed makes a dialogue stem
+  "useless" for professional replacement.
+- No independent listening test or measurement of these tracks was found.
+
 **(inferred)**, not from a source but from how dubs are made:
 
 - **Different cuts and speeds.** Older German dubs often come from PAL masters
@@ -264,6 +287,9 @@ encoder plan.
 
 ## Blocked sites and gaps
 
+- **nima4k.org** and **heimkinoverein.de** didn't resolve either (user
+  comments on fan tracks; Heimkinoverein thread "Grobi auf der Jagd nach
+  deutschem Atmoston" not read).
 - **xrel.to** didn't resolve from this cloud session (DNS failure). The
   release comments that describe the "Atmos Dubbed" method are there; we only
   have the search engine's summary of them.
@@ -308,5 +334,10 @@ encoder plan.
 - UVR discussion on film dialogue: https://github.com/Anjok07/ultimatevocalremovergui/discussions/605 ;
   MVSEP algorithms: https://mvsep.com/en/algorithms?page=3 ;
   cinematic separation: https://arxiv.org/abs/2408.03588v1
+- User reports (search summaries only, pages blocked):
+  https://nima4k.org/release/4676/alarmstufe-rot-1992-german-atmos-dubbed-dl-2160p-uhd-bluray-dv-hdr-hevc-remux-qfg ,
+  https://nima4k.org/release/3878/avatar-the-way-of-water-2022-german-atmos-dubbed-dl-2160p-hybrid-uhd-bluray-dv-hdr10plus-hevc-remux-repack-qfg ,
+  https://beatstorapon.com/blog/ai-in-spatial-audio-dolby-atmos-mastering/ ,
+  https://www.gaudiolab.com/blog/233
 - Our own: [truehd-atmos-survey.md](truehd-atmos-survey.md) (Atmos structure,
   Evolution HMAC, harlettizer and the Arc).
