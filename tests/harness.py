@@ -240,10 +240,9 @@ DOWNMIX_LABELS = {"stereo": ["FL", "FR"], "5.1(side)": ["FL", "FR", "FC", "LFE",
 # it when asked for exactly its layout.
 MIDDLE = {"7.1": "5.1(side)", "6.1": "5.1(side)", "7.0": "5.0(side)", "6.0": "5.0(side)", "4.0": "3.0",
           "4.1": "3.1"}
-# The layouts FFmpeg n9.1's TrueHD decoder accepts for -downmix (mlpdec.c,
-# mlp_decode_init: stereo, 5.0 and 5.1; any other is dropped with "Invalid
-# downmix layout" and the whole stream is decoded).
-FFMPEG_DOWNMIXES = {"stereo", "5.0(side)", "5.1(side)"}
+# FFmpeg n9.1 alone takes -downmix stereo, 5.0 and 5.1 only; the middle
+# downmixes 3.0 and 3.1 of 4.0 and 4.1 need patches/0001 (accept any layout
+# a substream carries). docs/research/step7-layouts-and-rates.md §5.
 # TrueHD's channel order (Dolby 2018, Tables 7 and 10) in FFmpeg's names: the
 # order truehdd writes and the assignment bits run in.
 TRUEHD_ORDER = ["FL", "FR", "FC", "LFE", "SL", "SR", "TFL", "TFR", "FLC", "FRC", "BL", "BR", "BC"]
@@ -523,31 +522,6 @@ def truehdd_presentations(thd: str, tmp: str, max_index: int,
     return res, extra, "" if rc == 0 else (err or out)[-400:]
 
 
-def truehdd_presentation_pcm(thd: str, tmp: str, index: int, frames: int) -> tuple[np.ndarray | None, int, str]:
-    """One presentation decoded by truehdd as 24-bit PCM in TrueHD's order, cut to `frames`."""
-    if not TRUEHDD:
-        return None, 0, "truehdd not installed"
-    os.makedirs(tmp, exist_ok=True)
-    base = os.path.join(tmp, "thdd-one")
-    rc, out, err = run_split([TRUEHDD, "decode", "--loglevel", "error", "--presentation", str(index),
-                              "--format", "pcm", "--output-path", base, "--json", thd])
-    try:
-        info = json.loads(out.strip().splitlines()[-1])
-    except Exception:
-        return None, 0, (err or out)[-400:]
-    pcm, chans = None, 0
-    for p in info.get("presentations", []):
-        for f in p.get("files", []):
-            if p.get("format") == "pcm" and os.path.exists(f) and pcm is None:
-                chans = int(p["channels"])
-                pcm = read_s24(f, chans)[:frames]
-            if os.path.exists(f):
-                os.remove(f)
-    if pcm is None:
-        return None, 0, (err or out)[-400:] or "truehdd wrote no PCM"
-    return pcm, chans, ""
-
-
 def hzmlp_presentation(thd: str, tmp: str, substream: int) -> tuple[list[str] | None, str]:
     out = os.path.join(tmp, "hzmlp.pcm")
     env = dict(os.environ, HZMLP_IN=thd, HZMLP_PRESENTATION=str(substream), HZMLP_OUT=out)
@@ -582,15 +556,9 @@ def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
         key = None if n == widest else next(
             (k for k, v in DOWNMIX_LABELS.items() if sorted(v) == sorted(names_ff) or (n == 2 and k == "stereo")),
             None)
-        if n != widest and key not in FFMPEG_DOWNMIXES:
-            # FFmpeg n9.1 takes -downmix stereo, 5.0 and 5.1 only and decodes
-            # everything for any other layout (mlpdec.c, mlp_decode_init), so
-            # it cannot return the 3.0 or 3.1 presentation of 4.0 and 4.1.
-            # hz-mlp stands in as the third decoder there.
-            row["ffmpeg"] = "cannot select this presentation (FFmpeg takes -downmix stereo, 5.0 and 5.1 only)"
-            ff_unselectable = True
+        if n != widest and key is None:
+            row["ffmpeg"] = "cannot select this presentation"
         else:
-            ff_unselectable = False
             if key not in ff_cache:
                 ff_cache[key] = ffmpeg_decode(thd, 24, key)
             dec, chans, layout, _ = ff_cache[key]
@@ -622,10 +590,8 @@ def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
         row["decoders"] = sorted(md5)
         row["differ"] = {k: ("same audio, other channel order" if sorted(v) == sorted(ref) else "different audio")
                          for k, v in md5.items() if v != ref}
-        need = {"thdcheck"} | ({"truehdd"} if TRUEHDD else set()) | (set() if ff_unselectable else {"ffmpeg"})
+        need = {"thdcheck", "ffmpeg"} | ({"truehdd"} if TRUEHDD else set())
         row["missing"] = sorted(need - set(md5))
-        if ff_unselectable and not row.get("hzmlp_same"):
-            row["missing"].append("hz-mlp (in place of FFmpeg)")
         # agree: no two decoders that returned this presentation differ.
         # complete: every decoder returned it (FFmpeg, for one, cannot be
         # asked for the 2ch presentation of every stream).
@@ -741,21 +707,10 @@ def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, ke
     middle = MIDDLE.get(case["layout"])
     if middle:
         want = len(DOWNMIX_LABELS[middle])
-        if middle in FFMPEG_DOWNMIXES:
-            d6, c6, _, l6 = ffmpeg_decode(thd, case["bits"], middle)
-            d24, c24 = (None, 0)
-            if ours:
-                d24, c24, _, _ = ffmpeg_decode(thd, 24, middle) if case["bits"] != 24 else (d6, c6, None, None)
-            by = "ffmpeg"
-        else:
-            # FFmpeg cannot be asked for 3.0 or 3.1 (FFMPEG_DOWNMIXES); truehdd
-            # writes the 6ch presentation in L R C (LFE), FFmpeg's order too.
-            d24, c24, why = truehdd_presentation_pcm(thd, tmp, 1, len(src))
-            d6, c6 = (None if d24 is None else d24 >> (24 - case["bits"])), c24
-            by = "truehdd" if d24 is not None else why
+        d6, c6, _, l6 = ffmpeg_decode(thd, case["bits"], middle)
         r["pres_6ch"] = classify_presentation(src, case["labels"], d6, c6, want, middle)
-        r["pres_6ch"]["decoder"] = by
         if ours:
+            d24, c24, _, _ = ffmpeg_decode(thd, 24, middle) if case["bits"] != 24 else (d6, c6, None, None)
             r["pres_6ch"].update(downmix_deviation(src24, case["labels"], d24, c24, want, 128 * spa))
     if case["channels"] > 2:
         d2c, c2, _, _ = ffmpeg_decode(thd, case["bits"], "stereo")

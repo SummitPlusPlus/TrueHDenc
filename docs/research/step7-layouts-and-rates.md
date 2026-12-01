@@ -146,6 +146,27 @@ references and every earlier verdict are unchanged, because their lower
 presentations are real folds. The harness classifies presentations the
 same way.
 
+FFmpeg n9.1 cannot be asked for the 3.0 or 3.1 presentation of a 4.0 or
+4.1 stream. Its TrueHD decoder takes `-downmix` stereo, 5.0 and 5.1 only;
+for any other layout it logs "Invalid downmix layout", drops the request
+and decodes everything. Upstream commit 530ca627a (2025-10, a fix for
+mono and stereo masks) added that; FFmpeg 6.1 still honoured `-downmix
+3.0`. The first gate run caught it as "not every decoder returned every
+presentation" on all 26 4.0 and 4.1 cases, although thdcheck, truehdd and
+hz-mlp decode that presentation to the same PCM. hz-mlp cannot be the third
+decoder instead: its test decoder fails its own lossless checks or panics
+on 16-bit and real-audio streams of every layout (a second CI run, 8 cases
+short).
+
+`patches/0001-avcodec-mlpdec-accept-any-downmix-layout-a-substream.patch`
+(applied by `scripts/build-ffmpeg-linux.sh`) keeps the requested layout,
+and `read_major_sync` decodes the first substream that carries it, as in
+6.1. A layout that no substream carries still decodes everything. Stereo,
+5.0 and 5.1 requests take the unchanged path, so no earlier result moves.
+Playback is not affected either way: Plex sends the stream to the Arc
+untouched. A player built on stock n9.1 that wants a 6ch downmix of 4.0
+gets the four channels and must mix them itself.
+
 ## 6. Sizes
 
 Full-scale square waves on every channel (the `jumps_are_coded_around` test
@@ -178,8 +199,7 @@ Filled in from the full CI run.
   them. Show `UnsupportedChannelMask` like
   any refusal and offer FLAC. FFmpeg selects a lower presentation only
   when asked for exactly its layout (`-downmix 5.0(side)` for the middle
-  downmix of 7.0 and 6.0, `3.0` for 4.0): useful if the app ever previews a
-  downmix.
+  downmix of 7.0 and 6.0, `3.0` for 4.0 with our patch, §5): useful if the app ever previews a downmix.
 - **A later layout**: a new `Layout` variant, a row in `Layout::shape` and a
   plan in `Plan::of`, with the harness's `MIDDLE`/`LAYOUT_SHAPES` tables
   and `stream_order` in the conformance tests.

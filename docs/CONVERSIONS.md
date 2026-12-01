@@ -4,7 +4,7 @@ This table is the single place that says which audio tracks the project can
 turn into which new tracks, and how well. **Update it in the same change as any
 code, patch or build change that affects decoding or encoding.**
 
-Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it; 2026-12-01, encoder step 5: `thdenc` streams are smaller and are encoded on several cores, no mark changed; encoder step 6: Dolby's arrival schedule and decoder buffers, loud high-rate audio no longer refused unless it exceeds 18 Mbit/s for good, no mark changed; encoder step 7: `thdenc` writes every layout from mono to 7.1 that a source has, row for the other layouts added, no existing mark changed).
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it; 2026-12-01, encoder step 5: `thdenc` streams are smaller and are encoded on several cores, no mark changed; encoder step 6: Dolby's arrival schedule and decoder buffers, loud high-rate audio no longer refused unless it exceeds 18 Mbit/s for good, no mark changed; encoder step 7: `thdenc` writes every layout from mono to 7.1 that a source has, row for the other layouts added, first FFmpeg patch (TrueHD decoder: `-downmix` accepts any layout a substream carries), no existing mark changed).
 
 ## Targets
 
@@ -142,6 +142,9 @@ Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, A
   and 24 bits, 120 random configurations, a 30-minute soak in CI: `thdcheck`
   PASS with no warning and bit for bit) and on the whole harness corpus with
   FFmpeg n9.1, truehdd and `thdcheck` (`docs/research/step7-layouts-and-rates.md`
-  §7). The new row is 🔧 until the app calls `thdenc` and the Arc has played
+  §7). FFmpeg is now built with `patches/0001`, so `-downmix` also selects
+  the 3.0 and 3.1 presentation of 4.0 and 4.1 (stock n9.1 takes stereo, 5.0
+  and 5.1 only). The patch changes no decoded sample: every other request
+  decodes as before, checked on the same corpus. The new row is 🔧 until the app calls `thdenc` and the Arc has played
   a clip with three substreams and a back centre (6.1).
 - (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.
