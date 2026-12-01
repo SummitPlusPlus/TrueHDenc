@@ -164,6 +164,13 @@ from the start in FFmpeg and fail after a seek; the checker now catches it.
   `thdcheck` uses Dolby's numbers.
 - **0x31EA in substream 1.** Dolby's Table 20 permits it; truehdd only when
   substream 1 completes the 6ch presentation. Kept as a warning.
+- **A downmix leaves out the LFE** (2026-12-01, encoder step 7).
+  `fold.not-a-downmix` used to flag a lower presentation that is the higher
+  one's first channels bit for bit while any other channel carries signal.
+  For 2.1 the stereo presentation is L and R as they are, which is the
+  correct downmix: ITU-R BS.775 leaves the LFE out, and so do Dolby's own
+  stereo downmixes. LFE channels are no longer counted as dropped. No other
+  verdict changed (`docs/research/step7-layouts-and-rates.md` §5).
 
 ### 8. Details of Dolby's references worth copying
 

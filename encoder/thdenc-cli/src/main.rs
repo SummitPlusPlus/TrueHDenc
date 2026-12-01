@@ -19,10 +19,13 @@ Usage: thdenc [OPTIONS] INPUT -o OUTPUT
 
 Encodes PCM to a raw Dolby TrueHD stream. INPUT is a WAV file (PCM or
 WAVE_FORMAT_EXTENSIBLE, RIFF or RF64), or raw PCM with --raw. Use - for stdin.
-Mono, stereo, 5.1 (L R C LFE Ls Rs) and 7.1 (L R C LFE Lb Rb Ls Rs, the order
-of a WAVE file), 16 to 24 bits, 44.1 to 192 kHz (7.1 up to 96 kHz). A 5.1
-stream also carries a stereo downmix for 2-channel decoders, a 7.1 stream a
-5.1 and a stereo downmix. More layouts are on the way.
+Mono, stereo, 2.1, 3.0, 3.1, 4.0 (L R C Cs), 4.1, quad, quad + LFE, 5.0, 5.1,
+6.0, 6.1, 7.0 and 7.1, found from the WAVE channel mask (the surround pair may
+be the side or the back pair); without a mask, 1, 2, 6 and 8 channels are
+mono, stereo, 5.1 and 7.1. 16 to 24 bits, 44.1 to 192 kHz (more than six
+channels up to 96 kHz). Every layout of three channels or more also carries a
+stereo downmix for 2-channel decoders, and one of seven or eight channels (and
+4.0 and 4.1) a downmix for 6-channel decoders.
 
 Options:
   -o, --output PATH   Where to write the .thd stream
@@ -30,6 +33,8 @@ Options:
       --channels N    Channels of raw input
       --rate HZ       Sample rate of raw input
       --bits N        Bits per sample of raw input (16, 24 or 32 container)
+      --mask MASK     WAVE channel mask of raw input, such as 0x70f for 6.1
+                      (needed for layouts other than 1, 2, 6 and 8 channels)
       --threads N     Threads to encode with (default: one per core, at
                       most 16). The stream is the same for any number.
       --no-iir        Predict with FIR filters only (for size comparisons)
@@ -54,6 +59,7 @@ fn parse_args() -> Result<Option<Args>, String> {
     let mut it = std::env::args().skip(1);
     let (mut input, mut output) = (None, None);
     let (mut raw, mut channels, mut rate, mut bits, mut iir) = (false, None, None, None, true);
+    let mut mask = 0u32;
     let (mut decorrelation, mut threads) = (true, None);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
@@ -77,6 +83,14 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--channels" => channels = Some(num(&value(&a)?, &a)?),
             "--rate" => rate = Some(num(&value(&a)?, &a)?),
             "--bits" => bits = Some(num(&value(&a)?, &a)?),
+            "--mask" => {
+                let v = value(&a)?;
+                let parsed = match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+                    Some(hex) => u32::from_str_radix(hex, 16),
+                    None => v.parse(),
+                };
+                mask = parsed.map_err(|_| format!("--mask: not a number: {v}"))?;
+            }
             s if s.starts_with('-') && s != "-" => return Err(format!("unknown option {s}")),
             _ if input.is_none() => input = Some(a),
             _ => return Err(format!("unexpected argument {a}")),
@@ -93,7 +107,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         if c == 0 || r == 0 || !matches!(b, 16 | 24 | 32) {
             return Err("--raw needs channels > 0, a rate > 0 and 16, 24 or 32 bits".into());
         }
-        Some(PcmFormat { channels: c, sample_rate: r, bits: b, container_bytes: b / 8, channel_mask: 0 })
+        Some(PcmFormat { channels: c, sample_rate: r, bits: b, container_bytes: b / 8, channel_mask: mask })
     } else {
         None
     };
@@ -105,24 +119,33 @@ fn num(s: &str, name: &str) -> Result<u32, String> {
 }
 
 /// The layout of a WAV file with `channels` channels and the given channel
-/// mask (0 = not stated), if the encoder can write it yet.
-fn layout_of(channels: u16, mask: u32) -> Result<Layout, String> {
-    const FL_FR: u32 = 0x3;
-    const FC: u32 = 0x4;
-    // FL FR FC LFE with the back pair, or with the side pair. Both are 5.1 and
-    // both put the surrounds last; TrueHD has one surround pair for either.
-    const FIVE_ONE_BACK: u32 = 0x3F;
-    const FIVE_ONE_SIDE: u32 = 0x60F;
-    // FL FR FC LFE BL BR SL SR: the back pair comes before the side pair.
-    const SEVEN_ONE: u32 = 0x63F;
-    match (channels, mask) {
-        (1, 0 | FC) => Ok(Layout::Mono),
-        (2, 0 | FL_FR) => Ok(Layout::Stereo),
-        (6, 0 | FIVE_ONE_BACK | FIVE_ONE_SIDE) => Ok(Layout::Surround51),
-        (8, 0 | SEVEN_ONE) => Ok(Layout::Surround71),
-        (1 | 2 | 6 | 8, _) => Err(format!("{channels} channels with channel mask {mask:#x} are not supported yet")),
-        _ => Err(format!("{channels} channels are not supported yet (mono, stereo, 5.1 and 7.1 only)")),
+/// mask (0 = not stated), and the order in which to hand its channels to the
+/// encoder where that is not the file's.
+fn layout_of(channels: u16, mask: u32) -> Result<(Layout, Option<Vec<usize>>), String> {
+    // FFmpeg's "hexagonal" (FL FR FC BL BR BC) and "6.1(back)" (FL FR FC LFE
+    // BL BR BC): the back pair is TrueHD's surround pair, as for 5.1 with
+    // the back pair, but here it comes before the back centre.
+    const HEXAGONAL: u32 = 0x137;
+    const SIX_ONE_BACK: u32 = 0x13F;
+    let (layout, order) = match (channels, mask) {
+        (1, 0) => (Layout::Mono, None),
+        (2, 0) => (Layout::Stereo, None),
+        (6, 0) => (Layout::Surround51, None),
+        (8, 0) => (Layout::Surround71, None),
+        (_, 0) => {
+            return Err(format!(
+                "{channels} channels without a channel mask: the layout is not known (give a \
+                 WAVE_FORMAT_EXTENSIBLE file)"
+            ))
+        }
+        (_, HEXAGONAL) => (Layout::Surround60, Some(vec![0, 1, 2, 5, 3, 4])),
+        (_, SIX_ONE_BACK) => (Layout::Surround61, Some(vec![0, 1, 2, 3, 6, 4, 5])),
+        (_, mask) => (Layout::from_channel_mask(mask).map_err(|e| e.to_string())?, None),
+    };
+    if layout.channels() != usize::from(channels) {
+        return Err(format!("{channels} channels do not match channel mask {mask:#x}"));
     }
+    Ok((layout, order))
 }
 
 fn run(a: &Args) -> Result<(), (u8, String)> {
@@ -143,7 +166,7 @@ fn run(a: &Args) -> Result<(), (u8, String)> {
         Some(n) => Box::new(r.take(n)),
         None => Box::new(r),
     };
-    let layout = layout_of(fmt.channels, fmt.channel_mask).map_err(|e| (2, e))?;
+    let (layout, order) = layout_of(fmt.channels, fmt.channel_mask).map_err(|e| (2, e))?;
     let bits = u8::try_from(fmt.bits).unwrap_or(u8::MAX);
     let mut config = Config::new(layout, fmt.sample_rate, bits);
     config.iir_prediction = a.iir;
@@ -164,6 +187,15 @@ fn run(a: &Args) -> Result<(), (u8, String)> {
             let n = wav::read_frames(&mut r, &fmt, 4096, &mut buf).map_err(|e| input_error(&e))?;
             if n == 0 {
                 break;
+            }
+            if let Some(order) = &order {
+                let mut frame = vec![0; order.len()];
+                for f in buf.chunks_exact_mut(order.len()) {
+                    for (o, &c) in frame.iter_mut().zip(order) {
+                        *o = f[c];
+                    }
+                    f.copy_from_slice(&frame);
+                }
             }
             enc.write(&buf).map_err(|e| (2, e.to_string()))?;
         }
@@ -191,5 +223,27 @@ fn main() -> ExitCode {
             eprintln!("thdenc: {msg}");
             ExitCode::from(code)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_masks_and_counts_give_layouts() {
+        assert_eq!(layout_of(1, 0).unwrap(), (Layout::Mono, None));
+        assert_eq!(layout_of(8, 0).unwrap(), (Layout::Surround71, None));
+        assert_eq!(layout_of(7, 0x70F).unwrap(), (Layout::Surround61, None));
+        assert_eq!(layout_of(5, 0x37).unwrap(), (Layout::Surround50, None));
+        // Back pair before back centre: handed to the encoder as side pair
+        // after it.
+        assert_eq!(layout_of(6, 0x137).unwrap(), (Layout::Surround60, Some(vec![0, 1, 2, 5, 3, 4])));
+        assert_eq!(layout_of(7, 0x13F).unwrap(), (Layout::Surround61, Some(vec![0, 1, 2, 3, 6, 4, 5])));
+        assert!(layout_of(3, 0).unwrap_err().contains("without a channel mask"));
+        assert!(layout_of(6, 0x3F | 0x100).unwrap_err().contains("do not match"));
+        assert!(layout_of(8, 0x6CF)
+            .unwrap_err()
+            .starts_with("channel layout FL+FR+FC+LFE+FLC+FRC+SL+SR is not supported"));
     }
 }

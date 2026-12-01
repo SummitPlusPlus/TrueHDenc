@@ -230,6 +230,31 @@ def itu_downmix(src: np.ndarray, labels: list[str], target: str) -> np.ndarray |
     return None
 
 
+# FFmpeg's channel names of the layouts the harness asks it to decode a lower
+# presentation to (`-downmix`), in its output order.
+DOWNMIX_LABELS = {"stereo": ["FL", "FR"], "5.1(side)": ["FL", "FR", "FC", "LFE", "SL", "SR"],
+                  "5.0(side)": ["FL", "FR", "FC", "SL", "SR"], "3.0": ["FL", "FR", "FC"],
+                  "3.1": ["FL", "FR", "FC", "LFE"]}
+# The middle presentation (substreams 0 and 1) of a stream of three
+# substreams, by the layout of the source (encoder step 7): FFmpeg selects
+# it when asked for exactly its layout.
+MIDDLE = {"7.1": "5.1(side)", "6.1": "5.1(side)", "7.0": "5.0(side)", "6.0": "5.0(side)", "4.0": "3.0",
+          "4.1": "3.1"}
+# FFmpeg n9.1 alone takes -downmix stereo, 5.0 and 5.1 only; the middle
+# downmixes 3.0 and 3.1 of 4.0 and 4.1 need patches/0001 (accept any layout
+# a substream carries). docs/research/step7-layouts-and-rates.md §5.
+# TrueHD's channel order (Dolby 2018, Tables 7 and 10) in FFmpeg's names: the
+# order truehdd writes and the assignment bits run in.
+TRUEHD_ORDER = ["FL", "FR", "FC", "LFE", "SL", "SR", "TFL", "TFR", "FLC", "FRC", "BL", "BR", "BC"]
+
+
+def truehd_order(labels: list[str]) -> list[int] | None:
+    """Indices of the source channels in TrueHD's order, if all are known."""
+    if not all(l in TRUEHD_ORDER for l in labels):
+        return None
+    return sorted(range(len(labels)), key=lambda i: TRUEHD_ORDER.index(labels[i]))
+
+
 def classify_presentation(src: np.ndarray, labels: list[str], dec: np.ndarray | None, chans: int,
                           want: int, target: str) -> dict:
     if dec is None:
@@ -237,11 +262,13 @@ def classify_presentation(src: np.ndarray, labels: list[str], dec: np.ndarray | 
     if chans != want:
         return {"status": f"not present (decoder returned {chans} ch)"}
     n = min(len(src), len(dec))
-    # Labels of FFmpeg's 5.1(side) / stereo output, matched to the source by name.
-    out_labels = ["FL", "FR", "FC", "LFE", "SL", "SR"] if want == 6 else ["FL", "FR"]
+    # Labels of FFmpeg's output, matched to the source by name.
+    out_labels = DOWNMIX_LABELS[target]
     idx = {l: i for i, l in enumerate(labels)}
     same = [l for i, l in enumerate(out_labels) if l in idx and np.array_equal(dec[:n, i], src[:n, idx[l]])]
-    dropped = [l for l in labels if l not in out_labels and np.any(src[:n, idx[l]])]
+    # A downmix leaves the LFE out (ITU-R BS.775), so only other channels
+    # left out make a presentation "not a downmix".
+    dropped = [l for l in labels if l not in out_labels and not l.startswith("LFE") and np.any(src[:n, idx[l]])]
     res: dict = {"channels": chans}
     if dropped and len(same) == len([l for l in out_labels if l in idx]):
         res["status"] = "raw source channels, NOT a downmix (drops " + "+".join(dropped) + ")"
@@ -259,32 +286,79 @@ def classify_presentation(src: np.ndarray, labels: list[str], dec: np.ndarray | 
     return res
 
 
-# The downmixes our own encoder carries (encoder/thdenc/src/fold.rs).
-# 5.1: Lo = G (L + K C + K Ls), Ro likewise.
-# 7.1: a 5.1 of L / 2, R / 2, C / 2, LFE / 2, (Ls + Lrs) / 2, (Rs + Rrs) / 2,
-#      and Lo = G7 (L + K C + K Ls + K Lrs), Ro likewise.
-THDENC_FOLD_G, THDENC_FOLD_K = 6786 / 16384, 181 / 256
-THDENC_FOLD_G7, THDENC_FOLD_A = 5249 / 16384, 1 / 2
+# The downmixes our own encoder carries (encoder/thdenc/src/fold.rs), in
+# FFmpeg's channel names. K = 181/256 (-3 dB) for the centre and each
+# surround in a stereo downmix, KC = 23/32 (-2.87 dB) for a back centre in a
+# surround or, without surrounds (4.0, 4.1), in left and right.
+#   Up to six channels: Lo = G (L + K C + K Ls), Ro likewise; G the largest
+#   gain at which nothing can overload, 1 for 2.1.
+#   7.1, 7.0: a 5.1 or 5.0 of L/2, R/2, C/2, LFE/2, (Ls + Lrs)/2, (Rs + Rrs)/2,
+#   and Lo = G (L + K C + K Ls + K Lrs).
+#   6.1, 6.0: a 5.1 or 5.0 with (Ls + KC Cs)/2, and Lo = G (L + K C + K Ls + K KC Cs).
+#   4.1, 4.0: a 3.1 or 3.0 of (L + KC Cs)/2, (R + KC Cs)/2, C/2, LFE/2,
+#   and Lo = G (L + K C + KC Cs).
+THDENC_FOLD_K, THDENC_FOLD_KC, THDENC_FOLD_A = 11584 / 16384, 11776 / 16384, 1 / 2
+THDENC_FOLD_KKC = 11584 * 11776 // 16384 / 16384
+
+
+def thdenc_fold_rows(names: set[str], k: float, kc: float, kkc: float) -> tuple[list, list | None]:
+    """Rows (FFmpeg name, weight) of thdenc's stereo downmix before its gain,
+    and of its middle downmix (before the gain A) if it has one."""
+    side = {"L": ("SL", "BL"), "R": ("SR", "BR")}
+    fronts, middle = [], None
+    for f, (s_, b_) in (("FL", side["L"]), ("FR", side["R"])):
+        row = [(f, 1.0)]
+        if "FC" in names:
+            row.append(("FC", k))
+        if s_ in names:
+            row.append((s_, k))
+        if b_ in names and s_ in names:
+            row.append((b_, k))
+        if "BC" in names:
+            row.append(("BC", kkc if s_ in names else kc))
+        fronts.append(row)
+    if "BC" in names or ("BL" in names and "SL" in names):
+        middle = []
+        for f in ("FL", "FR"):
+            middle.append([(f, 1.0)] + ([("BC", kc)] if "BC" in names and "SL" not in names else []))
+        for c in ("FC", "LFE"):
+            if c in names:
+                middle.append([(c, 1.0)])
+        for s_, b_ in (side["L"], side["R"]):
+            if s_ in names:
+                extra = [(b_, 1.0)] if b_ in names else [("BC", kc)] if "BC" in names else []
+                middle.append([(s_, 1.0)] + extra)
+    return fronts, middle
 
 
 def thdenc_downmix(s: np.ndarray, idx: dict, chans: int, exact: bool) -> np.ndarray | None:
     """thdenc's documented `chans`-channel downmix of `s` (float, FFmpeg channel
     labels in `idx`), or with `exact` the same downmix with the weights its
-    14-bit coefficients stand for: 0.7071 for K and the exact gains."""
+    14-bit coefficients stand for: 0.7071 for K and KC and the exact gains."""
+    names = set(idx)
+    if len(names) <= 2:
+        return None
     k = 2 ** -0.5 if exact else THDENC_FOLD_K
-    c = {l: s[:, i] for l, i in idx.items()}
-    if set(idx) == {"FL", "FR", "FC", "LFE", "SL", "SR"} and chans == 2:
-        g = 1 / (1 + 2 * k) if exact else THDENC_FOLD_G
-        return np.stack([g * (c["FL"] + k * c["FC"] + k * c["SL"]), g * (c["FR"] + k * c["FC"] + k * c["SR"])], 1)
-    if set(idx) == {"FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"}:
-        ls, rs = c["SL"] + c["BL"], c["SR"] + c["BR"]
-        if chans == 2:
-            g = 1 / (1 + 3 * k) if exact else THDENC_FOLD_G7
-            return np.stack([g * (c["FL"] + k * (c["FC"] + ls)), g * (c["FR"] + k * (c["FC"] + rs))], 1)
-        if chans == 6:
-            a = THDENC_FOLD_A  # exact as it is
-            return np.stack([a * c["FL"], a * c["FR"], a * c["FC"], a * c["LFE"], a * ls, a * rs], 1)
-    return None
+    kc = 2 ** -0.5 if exact else THDENC_FOLD_KC
+    kkc = 0.5 if exact else THDENC_FOLD_KKC
+    fronts, middle = thdenc_fold_rows(names, k, kc, kkc)
+    if chans == 2:
+        rows = fronts
+        total = max(sum(w for _, w in r) for r in rows)
+        if total == 1.0:
+            g = 1.0
+        elif exact:
+            g = 1 / total
+        else:
+            # The encoder's gain: the largest of 14 fractional bits with
+            # g * (1 + sum of weights) < 1, computed with its own weights.
+            u = 16384
+            g = ((u * u - 1) // round(total * u)) / u
+    elif middle is not None and chans == len(middle):
+        rows, g = middle, THDENC_FOLD_A
+    else:
+        return None
+    return np.stack([g * sum(w * s[:, idx[c]] for c, w in row) for row in rows], 1)
 
 
 def downmix_deviation(src24: np.ndarray, labels: list[str], dec: np.ndarray | None, chans: int, want: int,
@@ -304,7 +378,8 @@ def downmix_deviation(src24: np.ndarray, labels: list[str], dec: np.ndarray | No
                              exact weights (0.7071, and the exact gains), in
                              dB re full scale: what the coefficients cost.
                              The 5.1 downmix of 7.1 has only the weight 1/2,
-                             so there this is the rounding alone.
+                             so there this is the rounding alone; in 6.x
+                             and 4.x it includes KC against 0.7071.
     """
     idx = {l: i for i, l in enumerate(labels)}
     if dec is None or chans != want:
@@ -477,7 +552,10 @@ def presentations_check(thd: str, tc: dict, tmp: str, ff_cache: dict) -> dict:
                      "lossless_checks": p["lossless_checks"]}
         md5 = {"thdcheck": p["md5"]}
         # FFmpeg: the widest presentation by default, the others through -downmix.
-        key = None if n == widest else {2: "stereo", 6: "5.1(side)"}.get(n)
+        names_ff = [TRUEHD_TO_FFMPEG.get(l) or l for l in p["labels"]]
+        key = None if n == widest else next(
+            (k for k, v in DOWNMIX_LABELS.items() if sorted(v) == sorted(names_ff) or (n == 2 and k == "stereo")),
+            None)
         if n != widest and key is None:
             row["ffmpeg"] = "cannot select this presentation"
         else:
@@ -611,25 +689,29 @@ def one(case_name: str, case: dict, samples: str, out_dir: str, encoder: str, ke
         # permutation is lossless (the permutation is recorded).
         if not cmp2.get("ok") and "channel_permutation" in cmp2 and "length_mismatch" not in cmp2:
             cmp2["ok_up_to_order"] = True
-        if case["layout"] == "7.1" and d2 is not None and d2.shape[1] == 8:
-            # Is it exactly the source in TrueHD's 7.1 order (L R C LFE Ls Rs
-            # Lrs Rrs: the side pair before the back pair, the other way
-            # round than in the WAVE file)? `channel_permutation` cannot say
-            # when two source channels are alike.
+        order = truehd_order(case["labels"])
+        if order is not None and d2 is not None and d2.shape[1] == len(order):
+            # Is it exactly the source in TrueHD's order (L R C LFE Ls Rs,
+            # then Lrs Rrs and Cs: the side pair before the back pair and the
+            # back centre, the other way round than in the WAVE file)?
+            # `channel_permutation` cannot say when two source channels are
+            # alike.
             n = min(len(src), len(d2))
-            cmp2["truehd_order"] = bool(np.array_equal(d2[:n], src[:n][:, [0, 1, 2, 3, 6, 7, 4, 5]]))
+            cmp2["truehd_order"] = bool(np.array_equal(d2[:n], src[:n][:, order]))
         r["truehdd_full"] = {**cmp2, "log_tail": "" if d2 is not None else tlog}
         r["lossless"] = r["lossless"] and bool(cmp2.get("ok") or cmp2.get("ok_up_to_order"))
     # Against the downmixes our encoder documents, at full precision.
-    ours = case["layout"] in ("5.1", "7.1")
+    ours = encoder == "thdenc"
     src24 = src << (24 - case["bits"])
     spa = 40 * (case["rate"] // 44100 if case["rate"] % 44100 == 0 else case["rate"] // 48000)
-    if case["channels"] > 6:
-        d6, c6, _, l6 = ffmpeg_decode(thd, case["bits"], "5.1(side)")
-        r["pres_6ch"] = classify_presentation(src, case["labels"], d6, c6, 6, "5.1")
+    middle = MIDDLE.get(case["layout"])
+    if middle:
+        want = len(DOWNMIX_LABELS[middle])
+        d6, c6, _, l6 = ffmpeg_decode(thd, case["bits"], middle)
+        r["pres_6ch"] = classify_presentation(src, case["labels"], d6, c6, want, middle)
         if ours:
-            d24, c24, _, _ = ffmpeg_decode(thd, 24, "5.1(side)") if case["bits"] != 24 else (d6, c6, None, None)
-            r["pres_6ch"].update(downmix_deviation(src24, case["labels"], d24, c24, 6, 128 * spa))
+            d24, c24, _, _ = ffmpeg_decode(thd, 24, middle) if case["bits"] != 24 else (d6, c6, None, None)
+            r["pres_6ch"].update(downmix_deviation(src24, case["labels"], d24, c24, want, 128 * spa))
     if case["channels"] > 2:
         d2c, c2, _, _ = ffmpeg_decode(thd, case["bits"], "stereo")
         r["pres_2ch"] = classify_presentation(src, case["labels"], d2c, c2, 2, "stereo")

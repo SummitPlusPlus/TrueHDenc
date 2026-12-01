@@ -112,6 +112,7 @@
 //! stereo presentations (`step3-surround-fold.md` §1).
 
 use crate::decorrelate;
+use crate::format::Layout;
 use crate::matrix::{Matrix, MAX_CHANNELS, UNITY};
 
 /// Most matrices a substream may carry: what FFmpeg's decoder reads under the
@@ -121,11 +122,25 @@ pub(crate) const MAX_MATRICES: usize = 8;
 const K: i32 = 11_584;
 const HALF: i32 = UNITY / 2;
 /// Gain of the stereo downmix of 5.1: 6786/16384.
+#[cfg(test)]
 const G_51: i32 = 6_786;
 /// Gain of the stereo downmix of 7.1: 5249/16384.
+#[cfg(test)]
 const G_71: i32 = 5_249;
 /// Gain of the 5.1 downmix of 7.1: 1/2.
 const A: i32 = HALF;
+/// Weight of the back centre in each surround of a 5.x downmix and in left
+/// and right of the 3.x downmix of 4.0 and 4.1: 11776/16384 (0.7188,
+/// −2.87 dB). `K` times it has to be a whole, even coefficient: the stereo
+/// downmix holds the back centre at `K · KC` (8326/16384, 0.5082), the 5.x
+/// downmix takes `K ×` each surround out of the front sums exactly, and a
+/// sum stored at a quarter halves every weight in its restoring matrix
+/// (`Sum::restoring`). 11776 = 23 · 512 is the multiple of 512 nearest
+/// 0.7071 (11520, a multiple of 256 only, made `K · KC` odd and the loudest
+/// stereo downmixes 256 steps off).
+const KC: i32 = 11_776;
+/// `K · KC`, exactly.
+const KKC: i32 = (K as i64 * KC as i64 / UNITY as i64) as i32;
 /// Most bits a sum is ever taken down by: 3.12 < 4.
 const MAX_ATTENUATION: u32 = 2;
 /// Largest quantiser step of the downmix channels. The input has at least 16
@@ -136,9 +151,109 @@ const MAX_STEP: u32 = 8;
 
 /// A sum that is stored, negated, in place of the channel `dest`:
 /// `dest + Σ weight · channel`.
-struct Sum {
+pub(crate) struct Sum {
     dest: usize,
     terms: &'static [(usize, i32)],
+}
+
+/// How a layout of three channels or more is folded: the sums it stores and
+/// the presentations below the widest.
+///
+/// Matrix channels are in the stream's order (`Layout::shape`): L R, then C,
+/// LFE, Ls Rs as present, then Lrs Rrs or Cs. The two front sums come first
+/// and are the stereo downmix up to its gain. A layout of seven or eight
+/// channels (and 4.0 and 4.1, whose back centre Table 7 has no place for)
+/// also has a middle presentation of its first `middle` channels, all at
+/// gain `A`: each surround there is stored as the sum of itself and the
+/// channels that fold into it, and every channel that folds into a front
+/// channel of the middle presentation is in the front sum already, at the
+/// weight that `K ×` the surround leaves when the front row takes it out.
+pub(crate) struct Plan {
+    sums: &'static [Sum],
+    /// Gain of the stereo downmix, 14 fractional bits: the largest with
+    /// which no input can overload it.
+    pub stereo_gain: i32,
+    /// Channels of the middle presentation, if the layout has one.
+    pub middle: Option<usize>,
+    /// Gain of the middle presentation.
+    pub middle_gain: i32,
+    /// For left and right of the middle presentation, the channels of it
+    /// whose `K ×` the front row takes out of the front sum.
+    made: [&'static [usize]; 2],
+}
+
+impl Plan {
+    pub fn of(layout: Layout) -> Option<Plan> {
+        const U: i32 = UNITY;
+        let (sums, middle, made): (&'static [Sum], Option<usize>, [&'static [usize]; 2]) = match layout {
+            Layout::Mono | Layout::Stereo => return None,
+            // The stereo downmix of 2.1 is left and right as they are.
+            Layout::Surround21 => (&[], None, [&[], &[]]),
+            Layout::Surround30 | Layout::Surround31 => {
+                (&[Sum { dest: 0, terms: &[(2, K)] }, Sum { dest: 1, terms: &[(2, K)] }], None, [&[], &[]])
+            }
+            Layout::Surround40 => (
+                &[Sum { dest: 0, terms: &[(2, K), (3, KC)] }, Sum { dest: 1, terms: &[(2, K), (3, KC)] }],
+                Some(3),
+                [&[2], &[2]],
+            ),
+            Layout::Surround41 => (
+                &[Sum { dest: 0, terms: &[(2, K), (4, KC)] }, Sum { dest: 1, terms: &[(2, K), (4, KC)] }],
+                Some(4),
+                [&[2], &[2]],
+            ),
+            Layout::Quad => (&[Sum { dest: 0, terms: &[(2, K)] }, Sum { dest: 1, terms: &[(3, K)] }], None, [&[], &[]]),
+            Layout::QuadLfe => {
+                (&[Sum { dest: 0, terms: &[(3, K)] }, Sum { dest: 1, terms: &[(4, K)] }], None, [&[], &[]])
+            }
+            Layout::Surround50 => (
+                &[Sum { dest: 0, terms: &[(2, K), (3, K)] }, Sum { dest: 1, terms: &[(2, K), (4, K)] }],
+                None,
+                [&[], &[]],
+            ),
+            Layout::Surround51 => (&SUMS_51, None, [&[], &[]]),
+            Layout::Surround60 => (
+                &[
+                    Sum { dest: 0, terms: &[(2, K), (3, K), (5, KKC)] },
+                    Sum { dest: 1, terms: &[(2, K), (4, K), (5, KKC)] },
+                    Sum { dest: 3, terms: &[(5, KC)] },
+                    Sum { dest: 4, terms: &[(5, KC)] },
+                ],
+                Some(5),
+                [&[2, 3], &[2, 4]],
+            ),
+            Layout::Surround61 => (
+                &[
+                    Sum { dest: 0, terms: &[(2, K), (4, K), (6, KKC)] },
+                    Sum { dest: 1, terms: &[(2, K), (5, K), (6, KKC)] },
+                    Sum { dest: 4, terms: &[(6, KC)] },
+                    Sum { dest: 5, terms: &[(6, KC)] },
+                ],
+                Some(6),
+                [&[2, 4], &[2, 5]],
+            ),
+            Layout::Surround70 => (
+                &[
+                    Sum { dest: 0, terms: &[(2, K), (3, K), (5, K)] },
+                    Sum { dest: 1, terms: &[(2, K), (4, K), (6, K)] },
+                    Sum { dest: 3, terms: &[(5, U)] },
+                    Sum { dest: 4, terms: &[(6, U)] },
+                ],
+                Some(5),
+                [&[2, 3], &[2, 4]],
+            ),
+            Layout::Surround71 => (&SUMS_71, Some(6), [&[2, 4], &[2, 5]]),
+        };
+        // The largest g with g · (1 + Σ weights) < 1 for both front sums.
+        let total = sums
+            .iter()
+            .filter(|s| s.dest < 2)
+            .map(|s| i64::from(U) + s.terms.iter().map(|&(_, w)| i64::from(w)).sum::<i64>())
+            .max()
+            .unwrap_or(i64::from(U));
+        let stereo_gain = if total == i64::from(U) { U } else { ((i64::from(U) * i64::from(U) - 1) / total) as i32 };
+        Some(Plan { sums, stereo_gain, middle, middle_gain: A, made })
+    }
 }
 
 /// The sums of a 5.1 stream. Matrix channels are L R C LFE Ls Rs, the order
@@ -279,13 +394,13 @@ impl Stored {
     }
 }
 
-/// One restart interval of 5.1 or 7.1, folded.
+/// One restart interval of a layout of three channels or more, folded.
 pub(crate) struct Fold {
-    /// Channels of the programme: 6 or 8.
+    /// Channels of the programme.
     pub channels: usize,
     /// What the substreams store, interleaved in matrix channel order:
-    /// substream 0 codes channels 0 and 1, substream 1 channels 2 to 5,
-    /// substream 2 channels 6 and 7.
+    /// substream 0 codes channels 0 and 1, the others the channels up to
+    /// the ends the layout gives them (`Layout::shape`).
     pub stored: Vec<i32>,
     /// `output_shift` of every channel of the widest presentation.
     pub shift: u32,
@@ -305,8 +420,8 @@ pub(crate) struct Fold {
     /// Per sample period, the bypassed LSBs of `restore`'s matrices that have
     /// one, the first matrix in the highest bit. Empty when none has.
     pub bypass: Vec<u8>,
-    /// The presentations below the widest, narrowest first: stereo, and for
-    /// 7.1 also 5.1.
+    /// The presentations below the widest, narrowest first: stereo, and in
+    /// a layout of three substreams also the middle one (5.1 for 7.1).
     pub lower: Vec<Downmix>,
     /// The channels of the last substream that a matrix of `restore` writes
     /// to: they hold what the channels below did not predict
@@ -315,12 +430,17 @@ pub(crate) struct Fold {
 }
 
 impl Fold {
-    /// Fold `samples`: interleaved 5.1 or 7.1 in matrix channel order, 24-bit
+    /// Fold `samples`: interleaved `layout` in matrix channel order, 24-bit
     /// values, whole sample periods.
     ///
     /// With `decorrelation`, a stored channel is also predicted from the
     /// stored channels below it where that makes the stream smaller.
-    pub fn new(samples: &[i32], channels: usize, decorrelation: bool, block: usize) -> Fold {
+    pub fn new(samples: &[i32], layout: Layout, decorrelation: bool, block: usize) -> Fold {
+        let plan = Plan::of(layout).expect("a layout of three channels or more");
+        let ends = layout.shape().ends;
+        let channels = layout.channels();
+        // The channels the last substream codes.
+        let top = ends[ends.len() - 2];
         // A lower presentation takes a prediction out with roundings of its
         // own, a step or two away from what the last substream restores.
         // Where a downmix channel is at the very end of the range (both
@@ -329,7 +449,7 @@ impl Fold {
         // prediction, which a lower presentation scales exactly.
         let mut barred = [false; MAX_CHANNELS];
         loop {
-            let fold = Fold::build(samples, channels, decorrelation, block, &mut barred);
+            let fold = Fold::build(samples, &plan, channels, top, decorrelation, block, &mut barred);
             let mut over = [false; MAX_CHANNELS];
             for downmix in &fold.lower {
                 for frame in fold.presentation(downmix).chunks_exact(downmix.channels) {
@@ -356,13 +476,15 @@ impl Fold {
     /// to the list.
     fn build(
         samples: &[i32],
+        plan: &Plan,
         channels: usize,
+        top: usize,
         decorrelation: bool,
         block: usize,
         barred: &mut [bool; MAX_CHANNELS],
     ) -> Fold {
-        debug_assert!((channels == 6 || channels == 8) && samples.len() % channels == 0);
-        let sums: &[Sum] = if channels == 8 { &SUMS_71 } else { &SUMS_51 };
+        debug_assert!(channels >= 3 && samples.len() % channels == 0);
+        let sums = plan.sums;
         let frames = samples.len() / channels;
         // Zero bits at the low end of every sample. Silence has none to tell.
         let all = samples.iter().fold(0, |a, &s| a | s);
@@ -385,16 +507,15 @@ impl Fold {
             }
         };
         let step = (spare - shift).min(MAX_STEP);
-        // The channels the last substream codes: there a channel that is
-        // not predicted keeps the step of its own samples.
-        let top = if channels == 8 { 6 } else { 2 };
+        // In the channels the last substream codes (from `top` on), a channel
+        // that is not predicted keeps the step of its own samples.
 
         // Channel by channel from the lowest: what it stores, and the chain
         // of matrices that makes the channel of it again. A decoder runs the
         // chains from the highest channel down, so each finds the channels
         // below it as they are stored and the ones above it restored, which
         // is what `work` holds when the channel's turn comes here.
-        // Whether the 5.1 downmix may need an output shift of its own: it
+        // Whether the middle downmix may need an output shift of its own: it
         // does when a stored channel is two bits down.
         let deepest = u32::from(shift + halvings.iter().max().copied().unwrap_or(0) >= 2);
         let (work, chains, bypasses, kinds) = loop {
@@ -408,14 +529,14 @@ impl Fold {
                 let narrow = |values: &[i64]| -> Vec<i32> { values.iter().map(|&v| v as i32).collect() };
                 let mut values: Option<Vec<i64>> = None;
                 let may_predict = decorrelation && !barred[c] && !sounding.is_empty();
-                // The 5.1 downmix of 7.1 carries every weight on its six
+                // The middle downmix (5.1 of 7.1) carries every weight on its
                 // channels at the gain of the downmix, as a coefficient of
                 // its own that has to be exact: `scale · weight / (2 · own)`,
                 // and half of that when the downmix is shifted. So a weight
                 // is a multiple of what makes that whole. Elsewhere it is as
                 // fine as a coefficient can be.
                 let grain = |own: u32, bits_taken: u32| -> i32 {
-                    if channels == 8 && c < 6 {
+                    if plan.middle.is_some_and(|m| c < m) {
                         (((2 * own) << deepest) >> bits_taken.min(4)).max(own) as i32
                     } else {
                         own as i32
@@ -538,32 +659,34 @@ impl Fold {
         }
 
         // The stereo downmix: the two stored front sums, each at its gain.
-        // A front sum that the other predicts is first made plain again.
-        let g = i64::from(if channels == 8 { G_71 } else { G_51 });
-        let mut stereo =
-            Downmix::new(2, &[(0, kinds[0].weights_of(0, g), vec![]), (1, vec![(1, g * kinds[1].scale)], vec![])]);
-        if kinds[1].weights[0] != 0 {
+        // A front sum that the other predicts is first made plain again. In
+        // 2.1 the fronts are not sums, and a right channel predicted from
+        // the left one is made from the left one before that is scaled.
+        let g = i64::from(plan.stereo_gain);
+        let mut stereo = if kinds[1].negated {
+            Downmix::new(2, &[(1, kinds[1].weights_of(1, g), vec![]), (0, kinds[0].weights_of(0, g), vec![])])
+        } else {
+            Downmix::new(2, &[(0, kinds[0].weights_of(0, g), vec![]), (1, vec![(1, g * kinds[1].scale)], vec![])])
+        };
+        if !kinds[1].negated && kinds[1].weights[0] != 0 {
             let back = -i64::from(kinds[1].weights[0]) / kinds[1].own;
             stereo.matrices.insert(0, Matrix::new(1, &[(1, UNITY), (0, back as i32)], false));
         }
         let mut lower = vec![stereo];
-        if channels == 8 {
-            let a = i64::from(A);
+        if let Some(middle) = plan.middle {
+            let a = i64::from(plan.middle_gain);
             // From the highest channel down, like the last substream: each
             // row reads the channels below it as they are stored. The
             // surrounds and the centre come out first, at the gain of the
-            // 5.1, and the fronts take them out of the front sums.
-            lower.push(Downmix::new(
-                6,
-                &[
-                    (5, kinds[5].weights_of(5, a), vec![]),
-                    (4, kinds[4].weights_of(4, a), vec![]),
-                    (3, kinds[3].weights_of(3, a), vec![]),
-                    (2, kinds[2].weights_of(2, a), vec![]),
-                    (1, kinds[1].weights_of(1, a), vec![(2, -K), (5, -K)]),
-                    (0, kinds[0].weights_of(0, a), vec![(2, -K), (4, -K)]),
-                ],
-            ));
+            // downmix, and the fronts take them out of the front sums.
+            let rows: Vec<Row> = (0..middle)
+                .rev()
+                .map(|c| {
+                    let made = if c < 2 { plan.made[c].iter().map(|&m| (m, -K)).collect() } else { vec![] };
+                    (c, kinds[c].weights_of(c, a), made)
+                })
+                .collect();
+            lower.push(Downmix::new(middle, &rows));
         }
 
         let fold = Fold { channels, stored: work, shift, step, restore, bypass, lower, predicted };
@@ -657,25 +780,84 @@ mod tests {
             .collect()
     }
 
-    /// The downmixes the module documents, in floating point, narrowest
-    /// first.
-    fn reference(samples: &[i32], channels: usize) -> Vec<Vec<f64>> {
+    /// The downmixes the module documents, as rows of (matrix channel,
+    /// weight) before the gain, narrowest first. Written out per layout, apart
+    /// from the plans they check.
+    fn documented(layout: Layout) -> Vec<Vec<Vec<(usize, f64)>>> {
         let unit = f64::from(UNITY);
-        let (k, a) = (f64::from(K) / unit, f64::from(A) / unit);
-        let frames = samples.chunks_exact(channels).map(|f| f.iter().map(|&v| f64::from(v)).collect::<Vec<f64>>());
+        let (k, kc) = (f64::from(K) / unit, f64::from(KC) / unit);
+        let kkc = f64::from(KKC) / unit;
+        let pair = |l: Vec<(usize, f64)>, r: Vec<(usize, f64)>| vec![l, r];
+        let one = |c: usize| vec![(c, 1.0)];
+        match layout {
+            Layout::Surround21 => vec![pair(one(0), one(1))],
+            Layout::Surround30 | Layout::Surround31 => vec![pair(vec![(0, 1.0), (2, k)], vec![(1, 1.0), (2, k)])],
+            Layout::Surround40 | Layout::Surround41 => {
+                let cs = if layout == Layout::Surround40 { 3 } else { 4 };
+                let mut middle = vec![vec![(0, 1.0), (cs, kc)], vec![(1, 1.0), (cs, kc)], one(2)];
+                if cs == 4 {
+                    middle.push(one(3));
+                }
+                vec![pair(vec![(0, 1.0), (2, k), (cs, kc)], vec![(1, 1.0), (2, k), (cs, kc)]), middle]
+            }
+            Layout::Quad => vec![pair(vec![(0, 1.0), (2, k)], vec![(1, 1.0), (3, k)])],
+            Layout::QuadLfe => vec![pair(vec![(0, 1.0), (3, k)], vec![(1, 1.0), (4, k)])],
+            Layout::Surround50 => vec![pair(vec![(0, 1.0), (2, k), (3, k)], vec![(1, 1.0), (2, k), (4, k)])],
+            Layout::Surround51 => vec![pair(vec![(0, 1.0), (2, k), (4, k)], vec![(1, 1.0), (2, k), (5, k)])],
+            Layout::Surround60 | Layout::Surround61 => {
+                let lfe = usize::from(layout == Layout::Surround61);
+                let (ls, rs, cs) = (3 + lfe, 4 + lfe, 5 + lfe);
+                let mut middle = vec![one(0), one(1), one(2)];
+                if lfe == 1 {
+                    middle.push(one(3));
+                }
+                middle.push(vec![(ls, 1.0), (cs, kc)]);
+                middle.push(vec![(rs, 1.0), (cs, kc)]);
+                vec![
+                    pair(vec![(0, 1.0), (2, k), (ls, k), (cs, kkc)], vec![(1, 1.0), (2, k), (rs, k), (cs, kkc)]),
+                    middle,
+                ]
+            }
+            Layout::Surround70 | Layout::Surround71 => {
+                let lfe = usize::from(layout == Layout::Surround71);
+                let (ls, rs, lb, rb) = (3 + lfe, 4 + lfe, 5 + lfe, 6 + lfe);
+                let mut middle = vec![one(0), one(1), one(2)];
+                if lfe == 1 {
+                    middle.push(one(3));
+                }
+                middle.push(vec![(ls, 1.0), (lb, 1.0)]);
+                middle.push(vec![(rs, 1.0), (rb, 1.0)]);
+                vec![pair(vec![(0, 1.0), (2, k), (ls, k), (lb, k)], vec![(1, 1.0), (2, k), (rs, k), (rb, k)]), middle]
+            }
+            Layout::Mono | Layout::Stereo => unreachable!(),
+        }
+    }
+
+    /// The documented downmixes of `samples`, in floating point, narrowest
+    /// first.
+    fn reference(samples: &[i32], layout: Layout) -> Vec<Vec<f64>> {
+        let plan = Plan::of(layout).unwrap();
+        let unit = f64::from(UNITY);
+        let gains = [f64::from(plan.stereo_gain) / unit, f64::from(plan.middle_gain) / unit];
+        documented(layout)
+            .iter()
+            .zip(gains)
+            .map(|(rows, gain)| {
+                samples
+                    .chunks_exact(layout.channels())
+                    .flat_map(|f| {
+                        rows.iter().map(move |row| gain * row.iter().map(|&(c, w)| w * f64::from(f[c])).sum::<f64>())
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn layout_of(channels: usize) -> Layout {
         if channels == 6 {
-            let g = f64::from(G_51) / unit;
-            vec![frames.flat_map(|f| [g * (f[0] + k * f[2] + k * f[4]), g * (f[1] + k * f[2] + k * f[5])]).collect()]
+            Layout::Surround51
         } else {
-            let g = f64::from(G_71) / unit;
-            let stereo = frames
-                .clone()
-                .flat_map(|f| [g * (f[0] + k * (f[2] + f[4] + f[6])), g * (f[1] + k * (f[2] + f[5] + f[7]))])
-                .collect();
-            let surround = frames
-                .flat_map(|f| [a * f[0], a * f[1], a * f[2], a * f[3], a * (f[4] + f[6]), a * (f[5] + f[7])])
-                .collect();
-            vec![stereo, surround]
+            Layout::Surround71
         }
     }
 
@@ -684,22 +866,27 @@ mod tests {
     /// fold with the largest distance of each lower presentation from its
     /// reference downmix.
     fn check(samples: &[i32], channels: usize) -> (Fold, Vec<f64>) {
-        check_with(samples, channels, false)
+        check_layout(samples, layout_of(channels), false)
     }
 
     /// The same, with or without prediction between the stored channels.
     fn check_with(samples: &[i32], channels: usize, decorrelation: bool) -> (Fold, Vec<f64>) {
+        check_layout(samples, layout_of(channels), decorrelation)
+    }
+
+    fn check_layout(samples: &[i32], layout: Layout, decorrelation: bool) -> (Fold, Vec<f64>) {
         let fits = |v: &i32| (-(1 << 23)..1 << 23).contains(v);
-        let fold = Fold::new(samples, channels, decorrelation, 40);
+        let channels = layout.channels();
+        let fold = Fold::new(samples, layout, decorrelation, 40);
         assert!(fold.restored() == samples);
         assert!(fold.restore.len() <= MAX_MATRICES);
-        assert!(decorrelation || fold.restore.len() <= channels);
+        assert!(decorrelation || fold.restore.len() <= channels.max(2 * Plan::of(layout).unwrap().sums.len()));
         assert!(fold.stored.iter().all(fits));
-        assert_eq!(fold.lower.len(), channels / 2 - 2);
+        assert_eq!(fold.lower.len(), layout.shape().ends.len() - 1);
         let worst = fold
             .lower
             .iter()
-            .zip(reference(samples, channels))
+            .zip(reference(samples, layout))
             .map(|(downmix, reference)| {
                 assert!(downmix.matrices.len() <= 8);
                 let pcm = fold.presentation(downmix);
@@ -1061,6 +1248,85 @@ mod tests {
             // `check_with` fails when a presentation leaves the 24 bits.
             let (_, worst) = check_with(&x, channels, true);
             assert!(worst[0] < 4.0 && worst.iter().all(|&w| w < 8.0), "{worst:?}");
+        }
+    }
+
+    /// The layouts of three channels or more.
+    fn folded_layouts() -> impl Iterator<Item = Layout> {
+        Layout::ALL.into_iter().filter(|l| l.channels() > 2)
+    }
+
+    /// Every weight of every sum is even, so that a sum stored at a quarter
+    /// can halve it exactly.
+    fn plan_weights_even() -> bool {
+        folded_layouts().all(|l| Plan::of(l).unwrap().sums.iter().all(|s| s.terms.iter().all(|&(_, w)| w % 2 == 0)))
+    }
+
+    #[test]
+    fn plans_match_the_layouts() {
+        for layout in folded_layouts() {
+            let plan = Plan::of(layout).unwrap();
+            let ends = layout.shape().ends;
+            // A middle presentation exactly where there are three substreams.
+            assert_eq!(plan.middle, (ends.len() == 3).then(|| ends[1]), "{layout:?}");
+            for sum in plan.sums {
+                // A sum reads only channels above its own.
+                assert!(sum.terms.iter().all(|&(c, _)| c > sum.dest && c < layout.channels()), "{layout:?}");
+            }
+            // No input can overload the stereo downmix, and it is as loud as
+            // it can be: one unit more would.
+            let worst =
+                documented(layout)[0].iter().map(|row| row.iter().map(|&(_, w)| w).sum::<f64>()).fold(0.0, f64::max);
+            let g = f64::from(plan.stereo_gain) / f64::from(UNITY);
+            assert!(g * worst < 1.0 + 1e-12, "{layout:?}");
+            assert!(plan.stereo_gain == UNITY || (g + 1.0 / f64::from(UNITY)) * worst >= 1.0, "{layout:?}");
+        }
+        assert_eq!(KKC, 8_326);
+        assert!(plan_weights_even());
+        assert_eq!(i64::from(K) * i64::from(KC) % i64::from(UNITY), 0);
+    }
+
+    #[test]
+    fn every_layout_folds_and_comes_back() {
+        // Loud and quiet noise, 16-bit in the 24-bit word, every channel at
+        // the same extreme, and alike channels with prediction between them.
+        for layout in folded_layouts() {
+            let channels = layout.channels();
+            let mut cases: Vec<(String, Vec<i32>)> = vec![
+                ("24-bit noise".into(), noise(3000, channels, 24, 21)),
+                ("18-bit noise".into(), noise(3000, channels, 18, 22)),
+                ("16-bit noise".into(), noise(3000, channels, 16, 23)),
+                ("alike".into(), alike(3000, channels, 24, 16, 24)),
+                ("quiet alike".into(), alike(3000, channels, 20, 12, 25)),
+            ];
+            for (name, v) in [("most positive", FULL), ("most negative", -FULL - 1)] {
+                cases.push((name.into(), vec![v; channels * 400]));
+            }
+            cases.push((
+                "square".into(),
+                (0..5120).flat_map(|n| vec![if (n / 240) % 2 == 0 { FULL } else { -FULL - 1 }; channels]).collect(),
+            ));
+            for (name, x) in &cases {
+                for decorrelation in [false, true] {
+                    let (fold, worst) = check_layout(x, layout, decorrelation);
+                    let lsb = f64::from(1 << (fold.step + fold.shift));
+                    let case = format!("{layout:?} {name}, decorrelation {decorrelation}");
+                    // The limits of the gate: 4 and 8 steps of the input.
+                    assert!(worst[0] < 4.0 * lsb, "{case}: stereo {worst:?}");
+                    assert!(worst.len() == 1 || worst[1] < 8.0 * lsb, "{case}: middle {worst:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_stereo_of_two_one_is_left_and_right() {
+        let x = alike(4000, 3, 20, 12, 26);
+        for decorrelation in [false, true] {
+            let (fold, worst) = check_layout(&x, Layout::Surround21, decorrelation);
+            assert_eq!(worst, [0.0]);
+            let stereo = fold.presentation(&fold.lower[0]);
+            assert!(stereo.chunks_exact(2).zip(x.chunks_exact(3)).all(|(s, x)| s == &x[..2]));
         }
     }
 }
