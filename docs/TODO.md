@@ -41,8 +41,14 @@ The project's open work. Tick an item off in the same PR that finishes it.
       real mono and stereo audio the streams are smaller than FFmpeg's and hz-mlp's,
       findings in `docs/research/step2-lossless-coding.md`. Step 3 (5.1 in two
       substreams with a real stereo downmix that never has to be dropped) done;
-      findings in `docs/research/step3-surround-fold.md`. Each step's thread fills
-      in the step log at the end of that file.
+      findings in `docs/research/step3-surround-fold.md`. Step 4 (7.1 in three
+      substreams as Dolby lays it out, with real 5.1 and stereo downmixes) done;
+      findings in `docs/research/step4-seven-one.md`. Phase B is complete. Each
+      step's thread fills in the step log at the end of that file.
+- [ ] Early Arc check of our own 7.1 and 5.1 (Chris, about 15 minutes): the kit is in
+      the project files under `arc-check-step4/`, the result sheet in
+      `docs/research/arc-check-step4/RESULT-SHEET.md`. Clip 4 is the loud 24-bit
+      passage that makes the encoder use bypassed LSBs, which no Dolby reference has.
 - [x] Arc test runner `tools/arc-monitor/` (bundled mpv, logs Sonos `HTAudioIn`): worked on
       the HTPC 2026-11-30. Next kits need a video that matches the audio.
 

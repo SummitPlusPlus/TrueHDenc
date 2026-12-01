@@ -119,6 +119,17 @@ mod tests {
     }
 
     #[test]
+    fn seven_one_announces_three_substreams_and_0x7c() {
+        let f = Format::new(Layout::Surround71, 48_000, 24).unwrap();
+        let b = MajorSync::new(&f, 1).to_bytes();
+        // The same four bytes as Dolby's own 7.1 stream but for the 2ch
+        // modifier, which is "Stereo" here and Lt/Rt (01) there: modifiers
+        // 00 and 01, 6ch assignment 01111, modifier 00, 8ch assignment 0x004F.
+        assert_eq!(b[4..8], [0x00, 0x17, 0x80, 0x4F]);
+        assert_eq!(b[16..18], [0x30, 0x7C]);
+    }
+
+    #[test]
     fn mono_is_a_centre_channel_with_the_mono_modifier() {
         let f = Format::new(Layout::Mono, 96_000, 16).unwrap();
         let b = MajorSync::new(&f, 1).to_bytes();

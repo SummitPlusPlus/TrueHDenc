@@ -84,6 +84,38 @@ impl Matrix {
         let accum: i64 = row.iter().zip(&self.coeffs).map(|(&v, &c)| i64::from(v) * i64::from(c)).sum();
         row[self.dest] = (((accum >> 14) & -(1i64 << quant_step)) + i64::from(bypassed)) as i32;
     }
+
+    /// The encoder's side of an exactly invertible matrix: `row` holds the
+    /// matrix channels as the decoder has them after this matrix, and the
+    /// result is what the destination has to hold before it, with the bit to
+    /// bypass (0 for a matrix without one). The value is returned wide,
+    /// because the caller has to see whether it fits a stored channel.
+    ///
+    /// The destination's own coefficient must be −1, or −2 with a bypassed
+    /// LSB (see the module text). With −1 the destination must be a multiple
+    /// of the quantiser step, and so is the result; a bypassed LSB needs a
+    /// step of 0.
+    #[inline]
+    pub fn invert(&self, row: &[i32], quant_step: u32) -> (i64, u8) {
+        let rest: i64 = row
+            .iter()
+            .zip(&self.coeffs)
+            .enumerate()
+            .filter(|&(c, _)| c != self.dest)
+            .map(|(_, (&v, &c))| i64::from(v) * i64::from(c))
+            .sum();
+        let after = i64::from(row[self.dest]);
+        if self.bypass {
+            debug_assert!(self.coeffs[self.dest] == -2 * UNITY && quant_step == 0);
+            // Decoder: after = −2·before + floor(rest) + lsb.
+            let t = after - (rest >> 14);
+            (-(t >> 1), (t & 1) as u8)
+        } else {
+            debug_assert!(self.coeffs[self.dest] == -UNITY && after.trailing_zeros() >= quant_step);
+            // Decoder: after = −before + (floor(rest) cut to the step).
+            (((rest >> 14) & -(1i64 << quant_step)) - after, 0)
+        }
+    }
 }
 
 /// The matrix parameters of a block header: the list a decoder holds from
@@ -138,6 +170,24 @@ mod tests {
         assert_eq!(w.bit_len(), 13 + 3 + 1 + 2);
         w.put(5, 0);
         assert_eq!(w.into_bytes(), [0b0001_0000, 0b0000_1110, 0b0000_0000]);
+    }
+
+    #[test]
+    fn invert_gives_what_apply_takes_back() {
+        let plain = Matrix::new(0, &[(0, -UNITY), (2, -11_584), (3, 8_192)], false);
+        let halved = Matrix::new(0, &[(0, -2 * UNITY), (2, 5_792), (3, -UNITY)], true);
+        for (x, c, s) in [(100, 7, 3), (-8_388_608, 8_388_607, -8_388_608), (5, -1, -2), (0, 0, 0), (-77, 12_345, -99)]
+        {
+            for (m, step) in [(plain, 0), (plain, 4), (halved, 0)] {
+                let wanted = [x << step, 0, c << step, s << step];
+                let (before, bit) = m.invert(&wanted, step);
+                let mut row = wanted;
+                row[0] = before as i32;
+                m.apply(&mut row, step, i32::from(bit));
+                assert_eq!(row, wanted, "{m:?} step {step}");
+                assert!(bit == 0 || m.bypass);
+            }
+        }
     }
 
     #[test]

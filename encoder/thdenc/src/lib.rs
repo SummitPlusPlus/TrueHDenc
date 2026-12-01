@@ -1,11 +1,14 @@
 //! `thdenc`: a Dolby TrueHD (MLP FBA) encoder, written clean-room in Rust.
 //!
-//! Mono, stereo and 5.1 so far (steps 1 to 3 of `docs/ENCODER-PLAN.md`), with
-//! every check word, coded losslessly with prediction filters and Huffman
-//! codes chosen by counting bits. A 5.1 stream has two substreams: the first
-//! is a real stereo downmix for 2-channel decoders, and both together return
-//! the six input channels bit for bit ([`Layout::Surround51`]). 7.1 and the
-//! other layouts follow in later steps and do not change the interface below.
+//! Mono, stereo, 5.1 and 7.1 so far (steps 1 to 4 of `docs/ENCODER-PLAN.md`),
+//! with every check word, coded losslessly with prediction filters and
+//! Huffman codes chosen by counting bits. A 5.1 stream has two substreams:
+//! the first is a real stereo downmix for 2-channel decoders, and both
+//! together return the six input channels bit for bit
+//! ([`Layout::Surround51`]). A 7.1 stream has three, laid out as Dolby's own
+//! are: a stereo downmix, a 5.1 downmix with the second, and the eight input
+//! channels bit for bit with the third ([`Layout::Surround71`]). The other
+//! layouts follow in later steps and do not change the interface below.
 //!
 //! ```
 //! use thdenc::{Config, Encoder, Layout};
@@ -50,6 +53,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Error {
     /// TrueHD carries 44.1, 48, 88.2, 96, 176.4 and 192 kHz only.
     UnsupportedSampleRate(u32),
+    /// The layout cannot be carried at this sample rate: 7.1 goes up to
+    /// 96 kHz.
+    SampleRateTooHighForLayout { layout: Layout, sample_rate: u32 },
     /// The input must have 16 to 24 bits per sample.
     UnsupportedBitDepth(u8),
     /// `write` was given a number of samples that is not a whole number of
@@ -77,6 +83,11 @@ impl std::fmt::Display for Error {
             Error::UnsupportedSampleRate(rate) => write!(
                 f,
                 "sample rate {rate} Hz is not supported (TrueHD carries 44100, 48000, 88200, 96000, 176400 and 192000 Hz)"
+            ),
+            Error::SampleRateTooHighForLayout { layout, sample_rate } => write!(
+                f,
+                "{} channels at {sample_rate} Hz are not supported (TrueHD carries 7.1 up to 96000 Hz)",
+                layout.channels()
             ),
             Error::UnsupportedBitDepth(bits) => {
                 write!(f, "{bits} bits per sample is not supported (TrueHD carries 16 to 24 bits)")
