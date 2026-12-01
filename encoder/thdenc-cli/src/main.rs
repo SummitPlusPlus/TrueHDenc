@@ -37,6 +37,9 @@ Options:
                       (needed for layouts other than 1, 2, 6 and 8 channels)
       --threads N     Threads to encode with (default: one per core, at
                       most 16). The stream is the same for any number.
+      --max-delay MS  Longest time an access unit waits in the decoder's
+                      buffer, 1 to 75 ms (default 75). Less raises the
+                      peak data rate (for Arc test clips)
       --no-iir        Predict with FIR filters only (for size comparisons)
       --no-decorrelation
                       Do not predict channels from each other (for size
@@ -53,6 +56,7 @@ struct Args {
     iir: bool,
     decorrelation: bool,
     threads: Option<usize>,
+    max_delay_ms: Option<u32>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
@@ -60,7 +64,7 @@ fn parse_args() -> Result<Option<Args>, String> {
     let (mut input, mut output) = (None, None);
     let (mut raw, mut channels, mut rate, mut bits, mut iir) = (false, None, None, None, true);
     let mut mask = 0u32;
-    let (mut decorrelation, mut threads) = (true, None);
+    let (mut decorrelation, mut threads, mut max_delay_ms) = (true, None, None);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match a.as_str() {
@@ -79,6 +83,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--threads" => match num(&value(&a)?, &a)? {
                 0 => return Err("--threads needs at least 1".into()),
                 n => threads = Some(n as usize),
+            },
+            "--max-delay" => match num(&value(&a)?, &a)? {
+                ms @ 1..=75 => max_delay_ms = Some(ms),
+                _ => return Err("--max-delay must be 1 to 75 (ms)".into()),
             },
             "--channels" => channels = Some(num(&value(&a)?, &a)?),
             "--rate" => rate = Some(num(&value(&a)?, &a)?),
@@ -111,7 +119,7 @@ fn parse_args() -> Result<Option<Args>, String> {
     } else {
         None
     };
-    Ok(Some(Args { input, output, raw, iir, decorrelation, threads }))
+    Ok(Some(Args { input, output, raw, iir, decorrelation, threads, max_delay_ms }))
 }
 
 fn num(s: &str, name: &str) -> Result<u32, String> {
@@ -171,6 +179,9 @@ fn run(a: &Args) -> Result<(), (u8, String)> {
     let mut config = Config::new(layout, fmt.sample_rate, bits);
     config.iir_prediction = a.iir;
     config.decorrelation = a.decorrelation;
+    if let Some(ms) = a.max_delay_ms {
+        config.max_fifo_delay_ms = ms;
+    }
     if let Some(threads) = a.threads {
         config.threads = threads;
     }

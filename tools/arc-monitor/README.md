@@ -10,21 +10,21 @@ Runs on Windows PowerShell 5.1 (built into Windows).
 
 ## The test kit
 
-`make-kit.sh` builds `arc-test-2-kit.zip`:
+`make-kit.sh` builds a kit such as `arc-test-3-kit.zip`:
 
 ```
 Start-Arc-Test.bat      double-click this
 Watch-ArcInput.ps1
 README.txt
 mpv\                    mpv 0.41.0 for Windows (unchanged release build)
-clips\                  the Arc test 2 clips, played in name order
+clips\                  the test clips, played in name order
 ```
 
 What happens: it finds the soundbars on the network (UPnP search from every adapter, then a direct search of port 1400 on the local /24 networks if UPnP gets no answer) and asks which one if there
 are several (an Arc is the default), asks you to close Plex (WASAPI exclusive mode
 allows one player), then plays each clip full screen with TrueHD passthrough. After
 each clip it asks three questions (sound, what the Sonos app showed, anything else). At
-the end it zips the logs to `arc-test-2-results-<time>.zip` next to the .bat and opens
+the end it zips the logs to `arc-test-N-results-<time>.zip` (named after the kit folder, `arc-test-N-kit`) next to the .bat and opens
 Explorer on it.
 
 Other uses: `Start-Arc-Test.bat -Ip <address>` skips the search;

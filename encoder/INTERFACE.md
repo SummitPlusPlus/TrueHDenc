@@ -12,7 +12,7 @@ renaming one fails the build.
 |---|---|
 | `Layout` | The channel layout and, with it, the order of the interleaved samples (the WAVE order of its channel mask). Mono, stereo, 2.1, 3.0, 3.1, 4.0 (L R C Cs), 4.1, quad, quad + LFE, 5.0, 5.1, 6.0, 6.1, 7.0, 7.1. |
 | `Layout::ALL`, `Layout::channels`, `Layout::name`, `Layout::channel_mask`, `Layout::from_channel_mask` | Every layout; channels per frame; the name players show ("5.1", "quad"); the WAVE mask; the layout of a mask, or `Error::UnsupportedChannelMask` with the channels named. A source whose surround pair is the back pair has the same layout as one with the side pair. |
-| `Config::new(layout, sample_rate, bit_depth)` and its fields `threads`, `total_frames`, `iir_prediction`, `decorrelation` | What to encode. Build it with `new` and set fields. |
+| `Config::new(layout, sample_rate, bit_depth)` and its fields `threads`, `total_frames`, `iir_prediction`, `decorrelation`, `max_fifo_delay_ms` | What to encode. Build it with `new` and set fields. `max_fifo_delay_ms` (added in step 8, default 75) is for test clips; the app leaves it alone. |
 | `Encoder::new(config, sink)` | Checks the configuration and starts a stream at the sink's position. The sink is `Write + Seek`: `finish` goes back to fill in the peak rate and the arrival times. |
 | `Encoder::write(samples)` | Interleaved samples, whole frames, any number per call. |
 | `Encoder::finish()` | Writes the rest and returns a `Summary`. |

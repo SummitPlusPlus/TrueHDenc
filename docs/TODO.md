@@ -53,18 +53,27 @@ The project's open work. Tick an item off in the same PR that finishes it.
       (steps 7 to 9) released 2026-12-01. Step 7 (every layout from mono to
       7.1, Blu-ray rate limits, random and soak tests, interface frozen in
       `encoder/INTERFACE.md`) done; findings in
-      `docs/research/step7-layouts-and-rates.md`. Each
+      `docs/research/step7-layouts-and-rates.md`. Step 8 (`thdenc.exe` for Windows x64
+      from CI, byte for byte the Linux build's streams; the Arc test 3 kit) done;
+      findings in `docs/research/step8-windows-and-arc-kit.md`. Each
       step's thread fills in the step log at the end of that file.
 - [ ] Chris to decide (step 6 §6 and §9): should the stereo downmixes carry a dialogue
       level that brings them back to the loudness of the full mix, as Dolby's 7.1 title
       does (+6 dB there; ours would be +10 dB for 7.1 and +8 dB for 5.1)? Without DRC a
       decoder that applies it could clip loud passages, so it stays off for now.
-- [ ] Next Arc kit (step 8): our streams now keep up to 75 ms in the decoder's FIFO,
-      Dolby's 7.1 reference 18 ms. Include a loud passage so the Arc sees units held
-      back near 75 ms; a shorter delay target is a one-line change if it minds.
-- [ ] Arc kit (step 8): add a 6.1 clip. Only Dolby's 7.1 shows how Dolby lays out three
-      substreams, and our 6.1 (DTS-ES) puts the back centre in the third
-      (`docs/research/step7-layouts-and-rates.md` §8).
+- [x] Next Arc kit (step 8): our streams keep up to 75 ms in the decoder's FIFO, Dolby's
+      7.1 reference 18 ms. Arc test 3 has the film at 72 ms (clip 5), the same audio at
+      18 ms (clip 6, `thdenc --max-delay 18`), the loud film at 74 ms and ten minutes at
+      up to 74.5 ms.
+- [x] Arc kit (step 8): add a 6.1 clip (Arc test 3, clip 4: speaker test with the back
+      centre in the third substream).
+- [ ] **Arc test 3 (Chris, about 25 minutes)**: the kit is in the project files under
+      `arc-test-3/arc-test-3-kit.zip`, the result sheet in
+      `docs/research/arc-test-3/RESULT-SHEET.md`. It replaces the early check after step 4.
+      Then step 9 evaluates it: 7.1 to ✅ in `docs/CONVERSIONS.md`, or one difference per
+      clip as in test 2.
+- [ ] Publish the first Windows release: push a tag `thdenc-v0.1.0` (CI attaches the zip),
+      once Arc test 3 has passed. Until then every CI run keeps the zip as an artifact.
 - [ ] App: get the layout from ffprobe's channel mask with `Layout::from_channel_mask`;
       have FFmpeg map hexagonal and 6.1(back) sources to the side-pair order; offer FLAC
       for `UnsupportedChannelMask` (wides, front-centre pairs, heights).
@@ -74,10 +83,8 @@ The project's open work. Tick an item off in the same PR that finishes it.
       `docs/research/step5-size-and-speed.md` §6 and §8.
 - [ ] Measure the encoder's speed on a machine with 8 cores (step 5's target is 12 ×
       real time for 7.1 at 48 kHz on 8 threads; four cores reach 10.6 to 12.0 ×).
-- [ ] Early Arc check of our own 7.1 and 5.1 (Chris, about 15 minutes): the kit is in
-      the project files under `arc-check-step4/`, the result sheet in
-      `docs/research/arc-check-step4/RESULT-SHEET.md`. Clip 4 is the loud 24-bit
-      passage that makes the encoder use bypassed LSBs, which no Dolby reference has.
+- [x] ~~Early Arc check of our own 7.1 and 5.1~~ (`arc-check-step4/`): replaced by Arc
+      test 3, whose clips 2, 5 and 7 are the same tests from the current encoder (step 8).
 - [x] Arc test runner `tools/arc-monitor/` (bundled mpv, logs Sonos `HTAudioIn`): worked on
       the HTPC 2026-11-30. Next kits need a video that matches the audio.
 

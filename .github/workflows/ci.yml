@@ -1,6 +1,8 @@
 # Encoder test bench (docs/ENCODER-PLAN.md, step 0).
 #
-# Every pull request (and pushes to main): Rust tests on Linux, a Windows build check, and
+# Every pull request (and pushes to main): Rust tests on Linux; the Windows
+# build, zipped as thdenc-windows-x64 (a release on a thdenc-v* tag), which
+# must write the same bytes as the Linux build on the corpus (step 8); and
 # the harness on the quick sets (stress, real audio, awkward lengths) with every
 # encoder, plus both Dolby references through all strict checks. tests/gate.py
 # then fails the run if a case of our own encoder misses its gate.
@@ -17,6 +19,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["thdenc-v*"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -39,6 +42,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
 
 jobs:
   rust-linux:
@@ -67,9 +73,56 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
           cargo test --release --manifest-path tools/thdcheck/Cargo.toml
 
+  same-bytes-linux:
+    name: Same bytes (Linux half)
+    needs: [ffmpeg]
+    runs-on: ubuntu-latest
+    outputs:
+      corpus: ${{ steps.key.outputs.corpus }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -q numpy
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/ffmpeg-linux/install
+          key: ${{ needs.ffmpeg.outputs.key }}
+          fail-on-cache-miss: true
+      # The corpus goes to the Windows job through a cache that both systems
+      # can read (artifacts of this size would count against the storage of
+      # a private repository; the cache does not). Same inputs, same key.
+      - id: key
+        run: |
+          if [ "${{ inputs.full }}" = "true" ]; then sets="all"; else sets="stress real lengths layouts"; fi
+          echo "sets=$sets" >> "$GITHUB_OUTPUT"
+          echo "corpus=corpus-${{ hashFiles('tests/gen_samples.py', 'tests/reference/**') }}-${{ needs.ffmpeg.outputs.key }}-$(echo $sets | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: out/samples
+          key: ${{ steps.key.outputs.corpus }}
+          enableCrossOsArchive: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Corpus
+        run: for s in ${{ steps.key.outputs.sets }}; do python3 tests/gen_samples.py out/samples --set $s 2> /dev/null; done
+      - run: cargo build --release -p thdenc-cli
+      - name: Encode every file on 1 thread and on all
+        run: python3 scripts/same-bytes.py target/release/thdenc out/samples out/linux.txt --jobs 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: same-bytes-linux
+          path: out/linux.txt
+
   windows-build:
     name: Windows build
+    needs: [same-bytes-linux]
     runs-on: windows-latest
+    permissions:
+      contents: write   # the release on a thdenc-v* tag
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -88,6 +141,47 @@ jobs:
           cargo test --release --manifest-path tools/thdcheck/Cargo.toml --lib --bins
       - name: The program starts
         run: target/release/thdenc.exe --version
+      # thdenc.exe for Windows x64 as a zip (encoder step 8). Every run keeps
+      # it as an artifact; a tag thdenc-v* also publishes it as a release.
+      - name: Zip
+        shell: pwsh
+        run: |
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $name = "thdenc-windows-x64-$sha"
+          New-Item -ItemType Directory -Force "out/$name" | Out-Null
+          Copy-Item target/release/thdenc.exe, tools/thdcheck/target/release/thdcheck.exe, encoder/LICENSE, encoder/NOTICE "out/$name/"
+          (Get-Content encoder/README-windows.txt) -join "`r`n" | Set-Content -NoNewline "out/$name/README.txt"
+          Compress-Archive -Path "out/$name/*" -DestinationPath "out/$name.zip"
+          "ZIP=out/$name.zip" | Out-File -Append $env:GITHUB_ENV
+          "ZIPNAME=$name" | Out-File -Append $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIPNAME }}
+          path: out/${{ env.ZIPNAME }}/*
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache/restore@v4
+        with:
+          path: out/samples
+          key: ${{ needs.same-bytes-linux.outputs.corpus }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: same-bytes-linux
+          path: out
+      - name: Same bytes as the Linux build, on 1 thread and on all
+        run: python scripts/same-bytes.py target/release/thdenc.exe out/samples out/windows.txt --expect out/linux.txt --jobs 2
+      - if: startsWith(github.ref, 'refs/tags/thdenc-v')
+        name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "out/thdenc-${{ github.ref_name }}-windows-x64.zip"
+          Copy-Item $env:ZIP $zip
+          gh release create "${{ github.ref_name }}" $zip --title "thdenc ${{ github.ref_name }} for Windows x64" --notes "thdenc.exe (encoder) and thdcheck.exe (strict checker), built by CI from ${{ github.sha }}. The Linux build writes the same bytes on the test corpus."
 
   ffmpeg:
     name: FFmpeg n9.1 (pinned)

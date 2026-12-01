@@ -68,6 +68,9 @@ pub(crate) struct Solved {
 pub(crate) struct Schedule {
     spa: i64,
     max_delay: i64,
+    /// The delay the peak rate is chosen for: 75 ms unless the caller asked
+    /// for less ([`crate::Config::max_fifo_delay_ms`]).
+    target_delay: i64,
     peak_limit: u32,
     /// Shortest step between two arrivals.
     min_gap: i64,
@@ -85,10 +88,21 @@ pub(crate) struct Schedule {
 }
 
 impl Schedule {
+    #[cfg(test)]
     pub fn new(format: &Format) -> Self {
+        Self::with_target(format, MAX_DELAY_MS as u32)
+    }
+
+    /// A schedule whose peak rate is the lowest that keeps every unit within
+    /// `target_ms` (1 to 75) of the FIFO, if TrueHD's highest rate allows
+    /// that, and within 75 ms otherwise.
+    pub fn with_target(format: &Format, target_ms: u32) -> Self {
+        let samples = |ms: usize| (format.sample_rate as usize * ms).div_ceil(1000) as i64;
+        let max_delay = samples(MAX_DELAY_MS);
         Self {
             spa: format.samples_per_au as i64,
-            max_delay: (format.sample_rate as usize * MAX_DELAY_MS).div_ceil(1000) as i64,
+            max_delay,
+            target_delay: samples(target_ms.clamp(1, MAX_DELAY_MS as u32) as usize).max(format.samples_per_au as i64),
             peak_limit: format.peak_limit,
             min_gap: format.samples_per_au as i64 / 4,
             presentations: format.substreams,
@@ -134,8 +148,8 @@ impl Schedule {
     }
 
     /// FIFO delay of every unit at `peak` into `out`; false where one exceeds
-    /// 75 ms.
-    fn delays(&self, peak: u32, out: &mut Vec<u16>) -> bool {
+    /// `limit` samples.
+    fn delays(&self, peak: u32, limit: i64, out: &mut Vec<u16>) -> bool {
         let n = self.units();
         out.clear();
         out.resize(n, self.spa as u16);
@@ -146,13 +160,13 @@ impl Schedule {
         // much earlier as it needs.
         let last = (i64::from(self.total(n - 1)) * 256 + i64::from(peak) - 1) / i64::from(peak);
         let mut delay = self.spa.max(last);
-        if delay > self.max_delay {
+        if delay > limit {
             return false;
         }
         out[n - 1] = delay as u16;
         for unit in (0..n - 1).rev() {
             delay = self.spa.max(delay - self.spa + self.duration(self.total(unit), peak));
-            if delay > self.max_delay {
+            if delay > limit {
                 return false;
             }
             out[unit] = delay as u16;
@@ -181,8 +195,8 @@ impl Schedule {
     /// Presentation `p` (substreams 0 to p) is decoded by a 2ch, 6ch or 8ch
     /// decoder for p = 0, 1, 2; in mono and stereo the 2ch decoder is the
     /// only one, in 5.1 the 8ch decoder decodes what the 6ch one does.
-    fn fits(&self, peak: u32, delays: &mut Vec<u16>) -> bool {
-        self.delays(peak, delays) && (0..self.presentations).all(|p| self.fifo(p, delays) <= FIFO_LIMITS[p])
+    fn fits(&self, peak: u32, limit: i64, delays: &mut Vec<u16>) -> bool {
+        self.delays(peak, limit, delays) && (0..self.presentations).all(|p| self.fifo(p, delays) <= FIFO_LIMITS[p])
     }
 
     /// Choose the peak rate and the arrival of every unit.
@@ -196,21 +210,24 @@ impl Schedule {
         let largest = (0..self.units()).map(|unit| self.total(unit)).max().unwrap_or(0);
         let floor = (u64::from(largest) * 256).div_ceil(2 * self.spa as u64) as u32;
         let (mut lo, mut hi) = (floor.clamp(1, self.peak_limit), self.peak_limit);
-        if !self.fits(hi, &mut delays) {
+        if !self.fits(hi, self.max_delay, &mut delays) {
             return Err(self.refusal(hi, &mut delays));
         }
+        // A shorter delay than 75 ms, if one was asked for and the highest
+        // rate allows it.
+        let limit = if self.fits(hi, self.target_delay, &mut delays) { self.target_delay } else { self.max_delay };
         // More rate never makes a unit arrive earlier, so a delay or a FIFO
         // that fits at one peak fits at every higher one.
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if self.fits(mid, &mut delays) {
+            if self.fits(mid, limit, &mut delays) {
                 hi = mid;
             } else {
                 lo = mid + 1;
             }
         }
         let peak = lo;
-        assert!(self.delays(peak, &mut delays));
+        assert!(self.delays(peak, limit, &mut delays));
         let buffers = (0..self.presentations)
             .map(|p| DecoderBuffer { channels: [2, 6, 8][p], bytes: self.fifo(p, &delays), limit: FIFO_LIMITS[p] })
             .collect();
@@ -225,7 +242,7 @@ impl Schedule {
 
     /// Why the stream does not fit even at the highest peak.
     fn refusal(&self, peak: u32, delays: &mut Vec<u16>) -> Error {
-        if !self.delays(peak, delays) {
+        if !self.delays(peak, self.max_delay, delays) {
             return Error::DataRateTooHigh { access_unit: delays.len().saturating_sub(1) as u64 };
         }
         for p in 0..self.presentations {
@@ -322,7 +339,7 @@ mod tests {
         assert!(solved.max_delay <= 3600 && solved.max_delay > 3300, "{}", solved.max_delay);
         assert!(solved.buffers.iter().all(|b| b.bytes <= b.limit), "{:?}", solved.buffers);
         // One less and the delays no longer fit.
-        assert!(!s.delays(peak - 1, &mut Vec::new()));
+        assert!(!s.delays(peak - 1, s.max_delay, &mut Vec::new()));
         let its = arrivals(&delays, 40);
         for n in 0..sizes.len() - 1 {
             let dur = s.duration(sizes[n], peak);
@@ -330,6 +347,27 @@ mod tests {
             assert!(i64::from(sizes[n]) * 256 <= (its[n + 1] - its[n]) * i64::from(peak));
         }
         assert!(solved.held_back > 200);
+    }
+
+    #[test]
+    fn a_shorter_delay_target_raises_the_peak() {
+        let sizes: Vec<u16> = (0..2000).map(|n| if (500..800).contains(&n) { 500 } else { 100 }).collect();
+        let solve = |ms: u32| {
+            let mut s = Schedule::with_target(&seven_one(), ms);
+            for &w in &sizes {
+                s.push(0, &split(w)).unwrap();
+            }
+            s.solve().unwrap().0
+        };
+        let (wide, narrow) = (solve(75), solve(18));
+        // 18 ms is 864 samples: each burst unit may take 864 / 300 more
+        // than its frame, so the peak is close to the 3200 of one frame each.
+        assert!(narrow.max_delay <= 864, "{}", narrow.max_delay);
+        assert!(narrow.peak_data_rate > wide.peak_data_rate && narrow.peak_data_rate <= 3200);
+        assert_eq!(solve(76).peak_data_rate, wide.peak_data_rate);
+        // 0 counts as 1 ms (48 samples): the burst units then arrive within
+        // little more than their own frame.
+        assert!(solve(0).max_delay <= 48);
     }
 
     #[test]
@@ -384,7 +422,7 @@ mod tests {
         assert_eq!(solved.buffers[0].limit, 30_000);
         assert_eq!(solved.buffers[1].limit, 90_000);
         // At the next lower peak some buffer or delay would not fit.
-        assert!(!s.fits(solved.peak_data_rate - 1, &mut delays.clone()));
+        assert!(!s.fits(solved.peak_data_rate - 1, s.max_delay, &mut delays.clone()));
     }
 
     #[test]
