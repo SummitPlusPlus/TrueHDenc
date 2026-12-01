@@ -226,3 +226,16 @@ GO phase 3 ─ C1 ─ real-movie Arc test ─ app-v0.1.0
 5. **Real films for the fidelity check after A3:** which 2 or 3 (ideally one
    with Dolby Vision or HDR10+, one with PGS subtitles)? Only the file names
    are needed now; the check runs on your PC, nothing is uploaded.
+
+## 7. Step log
+
+- **A2, 2026-12-01** (PR #21): `ffmpeg.exe` and `ffprobe.exe` cross-built in
+  CI (static, LGPL only, only Windows' own DLLs), configure options shared
+  with the Linux build; `mkvmerge.exe` added (official MKVToolNix 102.0,
+  SHA-256 pinned), because the engine writes with mkvmerge. Gate met on the
+  Windows runner: every reference clip decodes to the Linux build's PCM; the
+  film-like test file reads the same from long and non-ASCII paths, and
+  mkvmerge adding a FLAC track keeps every other stream intact (copying with
+  FFmpeg is no longer what the app does, so the gate's copy check runs on
+  mkvmerge). Findings: `docs/research/a2-windows-tools.md`. Estimate 45 to 90
+  min; real time TIME_PLACEHOLDER.
