@@ -276,7 +276,10 @@ foreach ($c in $clips) {
 
 Write-Log ""
 Write-Log ("Finished {0}" -f (Get-Date -Format "yyyy-MM-dd HH:mm"))
-$zip = Join-Path $Here ("arc-test-2-results-{0}.zip" -f $stamp)
+# Named after the kit folder: arc-test-3-kit gives arc-test-3-results-<time>.zip.
+$kitName = Split-Path $Here -Leaf
+$resultName = if ($kitName -match '^(.+)-kit$') { "$($Matches[1])-results" } else { "arc-test-results" }
+$zip = Join-Path $Here ("{0}-{1}.zip" -f $resultName, $stamp)
 Compress-Archive -Path (Join-Path $LogDir "*$stamp*") -DestinationPath $zip -Force
 Write-Host ""
 Write-Host "Finished. Please send this file back in the project thread:" -ForegroundColor Green

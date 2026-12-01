@@ -26,6 +26,7 @@ fn the_interface_stays() {
     config.total_frames = Some(4_800);
     config.iir_prediction = true;
     config.decorrelation = true;
+    config.max_fifo_delay_ms = 75;
     let _: usize = Config::MAX_THREADS;
 
     let mut enc: Encoder<Cursor<Vec<u8>>> = Encoder::new(config, Cursor::new(Vec::new())).unwrap();

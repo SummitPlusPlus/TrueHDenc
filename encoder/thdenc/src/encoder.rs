@@ -50,6 +50,16 @@ pub struct Config {
     /// own encoder writes such matrices. Switching it off only serves
     /// comparisons.
     pub decorrelation: bool,
+    /// Longest time, in milliseconds, an access unit should wait in the
+    /// decoder's buffer before it plays: 75 by default, the most TrueHD
+    /// allows. The peak data rate is the lowest that keeps every unit within
+    /// it. A shorter time raises the peak rate and shrinks the buffers the
+    /// decoder needs; Dolby's own 7.1 title keeps its units 18 ms at most.
+    /// Values above 75 count as 75 and 0 as 1. If the audio cannot be
+    /// delivered within it even at TrueHD's highest rate, the stream is
+    /// scheduled for 75 ms. Added in step 8 for the Arc test kit; the app
+    /// leaves it at 75.
+    pub max_fifo_delay_ms: u32,
 }
 
 impl Config {
@@ -67,6 +77,7 @@ impl Config {
             total_frames: None,
             iir_prediction: true,
             decorrelation: true,
+            max_fifo_delay_ms: 75,
         }
     }
 }
@@ -216,7 +227,7 @@ impl<W: Write + Seek> Encoder<W> {
             lossless: vec![0; format.substreams],
             hires: HiresTiming::new(),
             major_sync_offsets: Vec::new(),
-            schedule: Schedule::new(&format),
+            schedule: Schedule::with_target(&format, config.max_fifo_delay_ms),
             largest_unit: 0,
             progress: None,
             cancel: Arc::new(AtomicBool::new(false)),
