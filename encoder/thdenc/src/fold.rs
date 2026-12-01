@@ -321,6 +321,46 @@ impl Fold {
     /// With `decorrelation`, a stored channel is also predicted from the
     /// stored channels below it where that makes the stream smaller.
     pub fn new(samples: &[i32], channels: usize, decorrelation: bool, block: usize) -> Fold {
+        // A lower presentation takes a prediction out with roundings of its
+        // own, a step or two away from what the last substream restores.
+        // Where a downmix channel is at the very end of the range (both
+        // surrounds of a side at the most negative value), that step would
+        // take it past the end. Such a channel is then stored without
+        // prediction, which a lower presentation scales exactly.
+        let mut barred = [false; MAX_CHANNELS];
+        loop {
+            let fold = Fold::build(samples, channels, decorrelation, block, &mut barred);
+            let mut over = [false; MAX_CHANNELS];
+            for downmix in &fold.lower {
+                for frame in fold.presentation(downmix).chunks_exact(downmix.channels) {
+                    for (c, v) in frame.iter().enumerate() {
+                        over[c] |= !(-(1 << 23)..1 << 23).contains(v);
+                    }
+                }
+            }
+            // Without predictions the downmixes fit by their gains
+            // (`the_downmixes_cannot_overload`), so this ends.
+            let news = (0..channels).any(|c| over[c] && !barred[c]);
+            debug_assert!(news || !over.contains(&true), "an exact downmix overloads");
+            if !news {
+                return fold;
+            }
+            for c in 0..channels {
+                barred[c] |= over[c];
+            }
+        }
+    }
+
+    /// The fold of `samples`, with no prediction of the channels `barred`.
+    /// Channels whose prediction has to go for the matrix budget are added
+    /// to the list.
+    fn build(
+        samples: &[i32],
+        channels: usize,
+        decorrelation: bool,
+        block: usize,
+        barred: &mut [bool; MAX_CHANNELS],
+    ) -> Fold {
         debug_assert!((channels == 6 || channels == 8) && samples.len() % channels == 0);
         let sums: &[Sum] = if channels == 8 { &SUMS_71 } else { &SUMS_51 };
         let frames = samples.len() / channels;
@@ -354,7 +394,6 @@ impl Fold {
         // chains from the highest channel down, so each finds the channels
         // below it as they are stored and the ones above it restored, which
         // is what `work` holds when the channel's turn comes here.
-        let mut barred = [false; MAX_CHANNELS];
         // Whether the 5.1 downmix may need an output shift of its own: it
         // does when a stored channel is two bits down.
         let deepest = u32::from(shift + halvings.iter().max().copied().unwrap_or(0) >= 2);
@@ -1008,5 +1047,20 @@ mod tests {
         // nothing and needs no room.
         assert!(bits(&fold) < bits(&plain), "{} against {}", bits(&fold), bits(&plain));
         assert!(worst[0] < 4.0, "{worst:?}");
+    }
+
+    #[test]
+    fn a_downmix_at_the_end_of_the_range_stays_inside_it() {
+        // Every channel the same square between the two ends of the range.
+        // Half the sum of two surrounds at the most negative value is that
+        // value itself, and the rounding of a prediction that the 5.1
+        // presentation takes out would carry it past the end.
+        for channels in [6, 8] {
+            let x: Vec<i32> =
+                (0..5120).flat_map(|n| vec![if (n / 240) % 2 == 0 { FULL } else { -FULL - 1 }; channels]).collect();
+            // `check_with` fails when a presentation leaves the 24 bits.
+            let (_, worst) = check_with(&x, channels, true);
+            assert!(worst[0] < 4.0 && worst.iter().all(|&w| w < 8.0), "{worst:?}");
+        }
     }
 }

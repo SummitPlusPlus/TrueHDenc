@@ -60,6 +60,19 @@ room for only two predictions in the last substream of 7.1. What is built:
 - **Mono and stereo.** Stereo stores the first channel and, where it pays,
   what the first does not predict of the second (one matrix, syntax A).
 
+- **A downmix at the end of the range.** A lower presentation takes a
+  prediction out with roundings of its own, so its channel can be a step or
+  two away from what the last substream restores. When both surrounds of a
+  side sit at the most negative value, half their sum is that value itself,
+  and one step more wraps around. `tests/gate.py` found this on the in-phase
+  full-scale square in 7.1 (the 5.1 presentation 16,777,214 steps off on one
+  channel; `thdcheck` and the 8-channel decode saw nothing, because the
+  stream's own check words describe what a decoder computes). The fold now
+  computes every lower presentation and, where a channel leaves the 24 bits,
+  stores that channel without prediction for the interval, which the lower
+  presentations scale exactly. Two test signals changed size by it (7.1
+  squares, about 1 % and 5 % larger); no real clip did.
+
 In theory the order costs nothing: for sources without memory, predicting
 every channel from all the ones before it leaves the same total as any other
 way of taking out what they share. In practice a stored sum mixes channels
@@ -220,8 +233,8 @@ Totals against hz-mlp: mono 0.982, stereo 0.981, 5.1 0.980 (smaller on 4 of
   leaves 9 bits of residual at full scale. Two changes were tried at the end
   of this step and not kept: taking the number of halvings that saves most instead of
   the fewest that pay (film audio unchanged within 60 bytes; the in-phase
-  square in 7.1 854,702 → 371,070 bytes, in-phase noise 2,295,324 →
-  2,968,322, because the second matrix of each sum takes the budget of
+  square in 7.1 854,702 → 371,070 bytes as measured before the fix of §2's
+  last point, in-phase noise 2,295,324 → 2,968,322, because the second matrix of each sum takes the budget of
   another prediction), and leaving out predictors whose weight would pass the
   limit and fitting again (film audio up to 0.07 % larger, test signals
   mixed). A fit that knows the limits and the matrix budget from the start is
@@ -231,8 +244,11 @@ Totals against hz-mlp: mono 0.982, stereo 0.981, 5.1 0.980 (smaller on 4 of
 and 7.1, 14 of them real clips): `thdcheck` PASS with no error and no
 warning, and FFmpeg n9.1 decodes every stream to the source bit for bit. The
 harness and `tests/gate.py` (all three decoders, `truehdd verify`, MAT
-packing, the downmix limits of 4 and 8 input steps) run in CI on the quick
-sets; their result is in the step log of `docs/ENCODER-PLAN.md`.
+packing, the downmix limits of 4 and 8 input steps) were run on every 5.1
+and 7.1 case and on the quick sets; their result is in the step log of
+`docs/ENCODER-PLAN.md`. A lesson for later steps: only the harness compares
+the lower presentations with the documented downmix, so a change to the
+folds is not checked until it has run.
 
 ## 7. What changed in the encoder
 
