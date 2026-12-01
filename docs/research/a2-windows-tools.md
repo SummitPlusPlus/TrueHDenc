@@ -111,6 +111,12 @@ Dolby Vision is covered by the engine's fixture (A3,
 - **The English UI code differs by build**: Linux v82 knows `en_US` and
   refuses `en`; the official Windows 102.0 knows `en` and refuses `en_US`.
   Take it from `mkvmerge --ui-language list` (the check and the engine do).
+- **Every demuxer means probing can guess wrong on raw streams.** With all
+  demuxers built, FFmpeg took four very short raw TrueHD streams of the
+  harness (1 to 653 access units) for MPEG-TS and failed to open them
+  ("could not find codec parameters"). The harness now names the demuxer
+  for `.thd` and `.mlp` (`-f truehd` / `-f mlp`), as the scripts already did.
+  Rule for the app: always pass `-f truehd` when FFmpeg reads a raw `.thd`.
 - Cover art needs a decoder for its size: without one, FFmpeg cannot write
   it to `framemd5` (fingerprints leave cover art out; mkvmerge keeps
   attachments, checked by their bytes).
