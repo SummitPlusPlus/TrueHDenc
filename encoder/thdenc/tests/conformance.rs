@@ -46,6 +46,13 @@ enum Signal {
     /// Tones that glide and swell over a noise floor, with a click every
     /// 3,001 samples: filters and codes have to change as it goes.
     Music,
+    /// A full-scale square wave, each channel at its own pace: jumps of the
+    /// whole range, which no predictor can code, at every place in an
+    /// access unit.
+    Square,
+    /// One swelling tone and noise in every channel, each at its own level,
+    /// and a little noise of its own: channels that predict each other.
+    Alike,
 }
 
 fn signal(kind: Signal, frames: usize, channels: usize, bits: u8, seed: u64) -> Vec<i32> {
@@ -65,6 +72,20 @@ fn signal(kind: Signal, frames: usize, channels: usize, bits: u8, seed: u64) -> 
                 let v = full * 0.3 * swell * glide + full * 0.05 * (n * 1.3).sin();
                 let click = if (i / channels) % 3001 == 0 { full * 0.6 } else { 0.0 };
                 (v + click) as i32 + (rng.sample(bits) >> 12)
+            }
+            Signal::Square => {
+                let (n, c) = (i / channels, i % channels);
+                let half = 173 + 31 * c;
+                [hi, lo][(n / half) % 2]
+            }
+            Signal::Alike => {
+                // The common part is drawn once per sample period.
+                let (n, c) = (i / channels, (i % channels) as i32);
+                let mut common = Rng((seed | 1) ^ (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                let t = n as f64;
+                let tone = full * 0.2 * (0.5 + 0.5 * (t * 0.0011).sin()) * (t * 0.07).sin();
+                let shared = tone as i32 + (common.sample(bits) >> 4);
+                shared / (1 + c % 3) + (rng.sample(bits) >> 10)
             }
             Signal::Noise => rng.sample(bits),
             Signal::Extremes => [lo, hi][(i / channels + i % channels) % 2],
@@ -308,6 +329,53 @@ fn predictable_signals_are_compressed_and_come_back() {
                     assert!(sizes[0] < limit && sizes[1] < limit, "{what}: {sizes:?} bytes for {pcm} of PCM");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn jumps_are_coded_around() {
+    // A unit with a jump is cut in two and only the part with the jump goes
+    // without a filter; the rest of the square is a level, which the
+    // predictor "the last sample again" codes in next to nothing.
+    for layout in LAYOUTS {
+        for bits in [16, 24] {
+            let channels = layout.channels();
+            let frames = 48_000 / 2 + 11;
+            let samples = signal(Signal::Square, frames, channels, bits, 3);
+            let stream = encode(layout, 48_000, bits, &samples);
+            let what = format!("{layout:?} {bits}-bit square");
+            judge(&what, &stream, &samples, channels, bits);
+            // Mono and stereo store the square itself; a fold stores sums of
+            // squares, which are staircases. Either way most of what is left
+            // is the framing of 600 access units.
+            let pcm = samples.len() * usize::from(bits) / 8;
+            assert!(stream.len() < pcm / 3, "{what}: {} bytes for {pcm} of PCM", stream.len());
+        }
+    }
+}
+
+#[test]
+fn channels_that_are_alike_are_predicted_from_each_other() {
+    for layout in LAYOUTS.into_iter().filter(|l| l.channels() > 1) {
+        for bits in [16, 24] {
+            let channels = layout.channels();
+            let frames = 128 * 40 * 3 + 5;
+            let samples = signal(Signal::Alike, frames, channels, bits, 21);
+            let mut sizes = Vec::new();
+            for (decorrelation, threads) in [(true, 1), (true, 3), (false, 2)] {
+                let mut config = Config::new(layout, 48_000, bits);
+                config.decorrelation = decorrelation;
+                config.threads = threads;
+                let stream = encode_with(config, &samples);
+                let what = format!("{layout:?} {bits}-bit alike, decorrelation {decorrelation}, {threads} threads");
+                judge(&what, &stream, &samples, channels, bits);
+                sizes.push(stream);
+            }
+            assert!(sizes[0] == sizes[1], "{layout:?} {bits}-bit: the stream depends on the thread count");
+            // The shared noise is paid for once, not in every channel.
+            let (with, without) = (sizes[0].len(), sizes[2].len());
+            assert!(with * 10 < without * 9, "{layout:?} {bits}-bit: {with} bytes against {without}");
         }
     }
 }
