@@ -576,3 +576,67 @@ jobs:
         with:
           name: soak-log
           path: soak.log
+
+  # The app's conversion engine (docs/APP-PLAN.md, step A3): app-core's
+  # end-to-end tests with the FFmpeg we build and mkvmerge. Every source row
+  # of docs/CONVERSIONS.md, other layouts and rates, the remux fixture copied
+  # packet for packet, default flags, Stop, Unicode and long paths.
+  app-engine-linux:
+    name: App engine (Linux)
+    needs: [rust-linux, ffmpeg]
+    if: needs.rust-linux.outputs.app == 'true' || needs.rust-linux.outputs.tools == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/ffmpeg-linux/install
+          key: ${{ needs.ffmpeg.outputs.key }}
+          fail-on-cache-miss: true
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq mkvtoolnix > /dev/null
+      - name: End-to-end tests
+        env:
+          DTS2TRUEHD_FFMPEG: ${{ github.workspace }}/build/ffmpeg-linux/install/bin/ffmpeg
+          DTS2TRUEHD_FFPROBE: ${{ github.workspace }}/build/ffmpeg-linux/install/bin/ffprobe
+          DTS2TRUEHD_MKVMERGE: /usr/bin/mkvmerge
+          DTS2TRUEHD_REQUIRE_TOOLS: "1"
+        run: |
+          mkvmerge --version
+          cargo test --release -p app-core -- --nocapture 2>&1 | tee app-engine.log
+          { echo '## App engine (Linux)'; echo '```'; grep -E 'bit for bit|^test |Can.t encode|Encoding stopped|test result' app-engine.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q 'test result: ok. 8 passed' app-engine.log
+
+  app-engine-windows:
+    name: App engine (Windows, the tools the app ships)
+    needs: [rust-linux, ffmpeg-windows]
+    if: needs.rust-linux.outputs.app == 'true' || needs.rust-linux.outputs.tools == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: tools-windows-x64-${{ github.sha }}
+          path: out/tools
+      - name: End-to-end tests
+        shell: pwsh
+        env:
+          DTS2TRUEHD_REQUIRE_TOOLS: "1"
+        run: |
+          $env:DTS2TRUEHD_FFMPEG = "$PWD\out\tools\ffmpeg.exe"
+          $env:DTS2TRUEHD_FFPROBE = "$PWD\out\tools\ffprobe.exe"
+          $env:DTS2TRUEHD_MKVMERGE = "$PWD\out\tools\mkvmerge.exe"
+          cargo test --release -p app-core -- --nocapture 2>&1 | Tee-Object app-engine.log
+          $ok = Select-String -Path app-engine.log -Pattern 'test result: ok. 8 passed' -Quiet
+          "## App engine (Windows)`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          Select-String -Path app-engine.log -Pattern 'bit for bit|^test |encode|Encoding stopped|test result' | ForEach-Object { $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          if (-not $ok) { exit 1 }
+      - name: The test command starts
+        run: target/release/dts2truehd-cli.exe --help

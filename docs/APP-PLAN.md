@@ -4,7 +4,9 @@ Status: written 2026-12-01. **Phase 1 released by Chris on 2026-12-01**
 (GO with his answers to section 6: full bit-for-bit check on by default; Add
 FLAC / Add TrueHD disabled on AC-3, DD+ and DD+ Atmos tracks; a portable zip,
 fully self-contained, with settings in a folder next to the exe). Phases 2 and
-3 wait for their own GO. Step log at the end of this file.
+3 wait for their own GO. Step log at the end of this file. Step A3 (conversion engine) done:
+`app-core/`, `docs/research/app-engine.md`. The new file is written by
+**mkvmerge**, not FFmpeg (section 2, "Remuxing fidelity").
 
 The encoder is finished (`docs/ENCODER-PLAN.md`, steps 0 to 8 merged, Arc test 3
 passed on 2026-12-01 for 7.1, 5.1 and 6.1). This plan turns it into the app
@@ -119,7 +121,12 @@ pass. Shown in the file row, the status bar, the title bar ("0:41 remaining")
 and the Windows taskbar button. While a queue runs the app keeps Windows from
 sleeping (`SetThreadExecutionState`, as HandBrake does).
 
-**Remuxing fidelity.** FFmpeg's Matroska writer is what Arc tests 1 to 3 used
+**Remuxing fidelity.** *Decided in step A3 (2026-12-01): mkvmerge writes the
+new file.* On a test film with Dolby Vision, PGS, attachments and IETF language
+tags, FFmpeg's Matroska writer turned "es-419" into "spa", kept one chapter
+language of two and dropped a tag; mkvmerge kept everything, and both kept
+every packet (`docs/research/app-engine.md` §1). Chris had suggested mkvmerge
+the same day. The rest of this paragraph is the original plan: FFmpeg's Matroska writer is what Arc tests 1 to 3 used
 and Plex played. Real films carry more than our test clips (Dolby Vision and
 HDR10+ data, PGS subtitles, attachments, chapters, tags, IETF language codes),
 so step A3 compares source and output stream by stream on real films. If FFmpeg
@@ -235,3 +242,4 @@ GO phase 3 ─ C1 ─ real-movie Arc test ─ app-v0.1.0
 |---|---|---|---|---|
 | A1 | "Build app phase 1" (2026-12-01) | 60 to 90 min | about 60 min, plus 22 min CI | PR #22. Explorer drop through the winit hook, no Win32 fallback needed; accent from Slint's Fluent palette; Skia as the default renderer, not yet measured on a real PC: CI's Windows runner has no screen (`docs/research/app-a1-skeleton.md`). |
 | A2 | "Build our FFmpeg for Windows" (2026-12-01) | 45 to 90 min | about 95 min, plus about 75 min waiting on CI (one CI stop for billing) | PR #25 (first #21, closed by the history rewrite). `ffmpeg.exe`/`ffprobe.exe` cross-built (static, LGPL only, only Windows' own DLLs), configure options shared with Linux; `mkvmerge.exe` official 102.0, SHA-256 pinned, because the engine writes with mkvmerge. Gate met on the Windows runner: same PCM as Linux on every reference clip, long and non-ASCII paths, mkvmerge keeps every stream (the copy check runs on mkvmerge, as the app no longer copies with FFmpeg). `docs/research/a2-windows-tools.md` |
+| A3 | "Build the conversion engine" (2026-12-01) | 150 to 240 min | about 75 min of work, plus CI waits | PR #26 (first #23, closed by the history rewrite). mkvmerge writes the new file (FFmpeg lost IETF language tags, chapter languages and a global tag); 8 end-to-end tests on Linux and on Windows with the shipped tools; the remux fixture is fully generated (`docs/research/app-engine.md`). |

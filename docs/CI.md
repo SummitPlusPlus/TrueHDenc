@@ -33,6 +33,9 @@ sets three outputs the other jobs check:
 - `tools`: the FFmpeg pin, `patches/`, `scripts/*ffmpeg*`,
   `scripts/fetch-mkvmerge-windows.sh`, the workflow.
 
+The two "App engine" jobs run for `app` or `tools`: they test the engine with
+the FFmpeg and mkvmerge the app ships.
+
 On a push, a tag or "Run workflow" all three are `true`.
 
 A job added to the workflow says which group it belongs to:
@@ -95,6 +98,7 @@ affect it is merged:
 | The harness's real-audio set (26 cases from the Dolby TrueHD, DTS-HD MA and DTS:X clips, including the size gate on Dolby's 7.1); the Windows same-bytes check used them too, so run `scripts/same-bytes.py` on them with the Linux build at least | `tests/gen_samples.py out/samples --set real`, then `tests/harness.py` and `tests/gate.py` as in the workflow |
 | Both Dolby references through every strict check of the harness | the loop of the old "Dolby references pass every check" step: `ffmpeg -i tests/reference/<ref>.mka -map 0:a:0 -c copy -f truehd`, then `tests/harness.py --check-stream` |
 | The two-hour 7.1 stream (gate of encoder step 6) | `scripts/long-stream.sh out/samples out/long 120` after the real set |
+| The app engine on the disc clips: every source row of CONVERSIONS.md gives its new tracks bit for bit, and a damaged DTS-HD MA clip stops with its time (2 of the 8 engine tests; the other 6 use generated files and run in CI) | `cargo test --release -p app-core` with the tools set as in the "App engine (Linux)" job (without `DTS2TRUEHD_NO_CLIPS`) |
 
 Paste the summary lines into the pull request. A test that needs a clip
 checks `clips_present()` (Rust) or whether the clip exists (Python) and

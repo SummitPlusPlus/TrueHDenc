@@ -13,6 +13,8 @@ structured 7.1 TrueHD stream. Part 2 is the Windows app.
 | `app/` | The Windows app `DTS2TrueHD.exe` (Rust, Slint). Plan: `docs/APP-PLAN.md`; step A1: window, file list, Explorer drag and drop, portable settings in `data\` next to the exe. |
 | `encoder/thdenc/` | Our own TrueHD encoder library (Rust, Apache-2.0, clean-room). Step 0: empty skeleton. Plan: `docs/ENCODER-PLAN.md`. |
 | `encoder/thdenc-cli/` | `thdenc`: WAV or raw PCM in, `.thd` out, for the harness and Arc clips. |
+| `app-core/` | The app's conversion engine (no UI): probe, which new tracks each audio track offers, encode, write the new file with mkvmerge, check bit for bit. `dts2truehd-cli` runs it from a command line. Notes: `docs/research/app-engine.md`. |
+| `tests/remux/` | Synthetic test film (Dolby Vision, PGS, attachments, IETF tags) for the engine's copy check. |
 | `encoder/PROVENANCE.md` | Which sources each encoder module was written from. |
 | `.github/workflows/ci.yml` | CI: Rust tests on Linux, Windows build check, harness on the quick sets, both Dolby references. |
 | `ffmpeg/` | FFmpeg as a git submodule, pinned to release tag **n9.1** (`74e4393595cf`). Never edited in place. |
