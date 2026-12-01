@@ -31,7 +31,11 @@ The SHA-256 of `mkvtoolnix-64-bit-102.0.7z`
 (`cd63c42c…638b049`) was taken from CI's first download
 (trust on first use; the sandbox here cannot reach mkvtoolnix.download).
 The Windows job also prints the Authenticode signature of `mkvmerge.exe` as a
-second, independent check of where it came from.
+second, independent check of where it came from: on 2026-12-01 Windows
+reported it "Valid, signature verified", signed by LINET Services GmbH,
+Braunschweig (the company behind the official MKVToolNix Windows builds'
+signature as observed; we did not find a statement of this on
+mkvtoolnix.download from this sandbox).
 
 ## 2. The FFmpeg build
 
@@ -104,11 +108,22 @@ Dolby Vision is covered by the engine's fixture (A3,
 - **Text subtitles:** from an FFmpeg-written source, mkvmerge changed one
   SubRip packet by a byte (line ends). The check compares text subtitle
   payloads with line ends normalised.
-- **`--ui-language en` does not exist**; it is `en_US`.
+- **The English UI code differs by build**: Linux v82 knows `en_US` and
+  refuses `en`; the official Windows 102.0 knows `en` and refuses `en_US`.
+  Take it from `mkvmerge --ui-language list` (the check and the engine do).
 - Cover art needs a decoder for its size: without one, FFmpeg cannot write
   it to `framemd5` (fingerprints leave cover art out; mkvmerge keeps
   attachments, checked by their bytes).
 
-## 5. Results
+## 5. Results (CI on PR #21, 2026-12-01)
 
-See the step log in `docs/APP-PLAN.md` and the CI summary of PR #21.
+- Same PCM: 18 files, 20 audio tracks, default and bitexact decode, plus
+  the packets of every file: **0 differences** between the Windows and the
+  Linux build (float decoders included: AC-3, E-AC-3, lossy DTS).
+- Paths: the test film from a 76-character path with non-ASCII folder and
+  file names and from a 342-character path: same fingerprint.
+- mkvmerge 102.0 on Windows, adding a FLAC track to the test film, the
+  DTS-HD MA clip and the TrueHD clip: every original stream kept, chapters
+  and attachments unchanged, the FLAC bit for bit the source's PCM.
+- `ffmpeg.exe`, `ffprobe.exe` and `mkvmerge.exe` start with only
+  `C:\Windows\system32` and `C:\Windows` on PATH.
