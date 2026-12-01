@@ -111,7 +111,7 @@ What it settles:
 - **75 ms of decoder delay is fine**: clips 5, 7 and 8 hold units up to 72 to
   74.5 ms and play like clip 6 (18 ms). The default stays at 75 ms.
 - **Bypassed LSBs and output shifts** (clip 7) play.
-- No speaker was reported in the wrong place in clips 2 to 4 (no note left).
+- **Every channel comes out of the right speaker** in 7.1, 5.1 and 6.1 (clips 2 to 4; Chris, 2026-12-01: "2 to 4 they match").
 
 One kit flaw: the three DD+ Atmos excerpts in clip 8 (04:42 to 07:42) are
 not film audio. As FFmpeg decodes them, each is 12 s of silence and then

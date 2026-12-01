@@ -25,9 +25,9 @@ For every clip, note:
 | # | File | What it is | Sound | Sonos app | Speakers / dropouts |
 |---|---|---|---|---|---|
 | 1 | arc3_1_Dolby71_control.mkv | Dolby's own TrueHD 7.1, untouched (control) | plays | Dolby TrueHD 7.1 | |
-| 2 | arc3_2_thdenc71_speakers.mkv | Our TrueHD 7.1, speaker test | plays | Dolby TrueHD 7.1 | no note |
-| 3 | arc3_3_thdenc51_speakers.mkv | Our TrueHD 5.1, speaker test | plays | Dolby TrueHD 5.1 | no note |
-| 4 | arc3_4_thdenc61_speakers.mkv | Our TrueHD 6.1, speaker test (rear center, as from DTS-ES) | plays | Dolby TrueHD 6.1 | no note |
+| 2 | arc3_2_thdenc71_speakers.mkv | Our TrueHD 7.1, speaker test | plays | Dolby TrueHD 7.1 | every speaker matches the picture |
+| 3 | arc3_3_thdenc51_speakers.mkv | Our TrueHD 5.1, speaker test | plays | Dolby TrueHD 5.1 | every speaker matches the picture |
+| 4 | arc3_4_thdenc61_speakers.mkv | Our TrueHD 6.1, speaker test (rear center, as from DTS-ES) | plays | Dolby TrueHD 6.1 | every speaker matches the picture |
 | 5 | arc3_5_thdenc71_film.mkv | Our TrueHD 7.1, film excerpt from DTS-HD MA 7.1 | plays | Dolby TrueHD 7.1 | |
 | 6 | arc3_6_thdenc71_film_18ms.mkv | Clip 5 with Dolby-like timing (18 ms buffer) | plays | Dolby TrueHD 7.1 | |
 | 7 | arc3_7_thdenc71_film_loud.mkv | Clip 5, 9 dB louder | plays | Dolby TrueHD 7.1 | |
