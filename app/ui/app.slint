@@ -1,0 +1,357 @@
+// The main window, built to the approved mockup
+// (https://claude.ai/artifact/Ha4uhBH2R5dCT14fQNoCQW): Windows title bar,
+// toolbar, file list as an Explorer details table, status bar.
+// Step A1 (docs/APP-PLAN.md) fills in the window, the file list and drag and
+// drop; the audio tracks pane, Start and the queue come with steps B2 and B3.
+
+import { ListView, AboutSlint, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons, ToolbarButton, StartButton, ToolbarSeparator, PlainButton } from "controls.slint";
+
+// Exported so the startup check can draw either theme.
+export { Palette }
+
+export struct FileRow {
+    name: string,
+    path: string,
+    size: string,
+    selected: bool,
+}
+
+// Widths of the file list's columns, from the mockup's grid:
+// minmax(0, 1.5fr) 74px 74px 176px 150px 96px minmax(0, 1.3fr) 120px.
+component Columns {
+    in property <length> total;
+    out property <length> duration: 74px;
+    out property <length> size: 74px;
+    out property <length> audio: 176px;
+    out property <length> new-tracks: 150px;
+    out property <length> status: 96px;
+    out property <length> progress: 120px;
+    property <length> flex: max(0px, root.total - 690px);
+    out property <length> name: root.flex * 1.5 / 2.8;
+    out property <length> details: root.flex * 1.3 / 2.8;
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> text;
+    in property <length> left-padding: 10px;
+    in property <bool> last;
+    Text {
+        x: root.left-padding;
+        width: root.width - root.left-padding - 10px;
+        text: root.text;
+        font-size: Theme.small;
+        color: Theme.text2;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.last: Rectangle {
+        x: root.width - 1px;
+        width: 1px;
+        background: Theme.line;
+    }
+}
+
+component Cell inherits Text {
+    font-size: Theme.body;
+    color: Theme.text2;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component AboutWindow inherits Window {
+    in property <string> version;
+    callback ok-clicked();
+
+    title: "About DTS2TrueHD";
+    icon: @image-url("icons/app-32.png");
+    background: Theme.content;
+    width: 420px;
+    height: 360px;
+    no-frame: false;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 6px;
+
+        Text {
+            text: "DTS2TrueHD";
+            font-size: 20px;
+            font-weight: 600;
+            color: Theme.text;
+        }
+        Text {
+            text: "Version " + root.version;
+            font-size: Theme.body;
+            color: Theme.text2;
+        }
+        Text {
+            text: "Adds Dolby TrueHD or FLAC tracks to MKV files.";
+            font-size: Theme.body;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 8px; }
+        AboutSlint {
+            vertical-stretch: 1;
+        }
+        HorizontalLayout {
+            alignment: end;
+            PlainButton {
+                text: "OK";
+                primary: true;
+                clicked => { root.ok-clicked(); }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <[FileRow]> files;
+    // Drag over the window from Explorer.
+    in property <bool> drag-active;
+    in property <string> drag-heading;
+    in property <string> drag-detail;
+    in property <string> status-left;
+    out property <bool> any-selected: root.selected-count > 0;
+    in property <int> selected-count;
+
+    callback add-files();
+    callback add-folder();
+    callback remove-selected();
+    callback select-all();
+    callback row-pressed(int, bool, bool); // index, Ctrl, Shift
+    callback show-about();
+
+    title: "DTS2TrueHD";
+    icon: @image-url("icons/app-32.png");
+    background: Theme.chrome;
+    preferred-width: 1280px;
+    preferred-height: 768px;
+    min-width: 760px;
+    min-height: 420px;
+    default-font-size: Theme.body;
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Delete && root.any-selected {
+                root.remove-selected();
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "a" || event.text == "A") {
+                root.select-all();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            // Toolbar
+            Rectangle {
+                height: 44px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 2px;
+                        alignment: start;
+                        ToolbarButton {
+                            y: 6px;
+                            text: "Add files…";
+                            icon: Icons.add-files;
+                            clicked => { root.add-files(); }
+                        }
+                        ToolbarButton {
+                            y: 6px;
+                            text: "Add folder…";
+                            icon: Icons.add-folder;
+                            clicked => { root.add-folder(); }
+                        }
+                        ToolbarButton {
+                            y: 6px;
+                            text: "Remove";
+                            icon: Icons.remove;
+                            enabled: root.any-selected;
+                            clicked => { root.remove-selected(); }
+                        }
+                        ToolbarSeparator { }
+                        StartButton {
+                            y: 6px;
+                            // Starts once the conversion engine is in (steps A3 and B3).
+                            enabled: false;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 2px;
+                        ToolbarButton {
+                            y: 6px;
+                            text: "Settings";
+                            icon: Icons.settings;
+                            // The Settings window is drawn in step B1 and built in B3.
+                            enabled: false;
+                        }
+                        ToolbarButton {
+                            y: 6px;
+                            text: "About";
+                            clicked => { root.show-about(); }
+                        }
+                    }
+                }
+            }
+
+            // Content
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.content;
+
+                Rectangle { y: 0; height: 1px; background: Theme.line; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+
+                file-list := Rectangle {
+                    y: 1px;
+                    height: parent.height - 2px;
+
+                    header-cols := Columns { total: file-list.width; }
+                    row-cols := Columns { total: file-list.width - 8px; }
+
+                    // Column headers
+                    Rectangle {
+                        y: 0;
+                        height: 28px;
+                        HorizontalLayout {
+                            HeaderCell { width: header-cols.name; text: "Name"; left-padding: 12px; }
+                            HeaderCell { width: header-cols.duration; text: "Duration"; }
+                            HeaderCell { width: header-cols.size; text: "Size"; }
+                            HeaderCell { width: header-cols.audio; text: "Audio"; }
+                            HeaderCell { width: header-cols.new-tracks; text: "New tracks"; }
+                            HeaderCell { width: header-cols.status; text: "Status"; }
+                            HeaderCell { width: header-cols.details; text: "Details"; }
+                            HeaderCell { width: header-cols.progress; text: "Progress"; last: true; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    }
+
+                    if root.files.length == 0: Text {
+                        y: 28px;
+                        height: parent.height - 28px;
+                        text: "Drag MKV files or folders here";
+                        font-size: Theme.body;
+                        color: Theme.text2;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    ListView {
+                        y: 28px;
+                        height: parent.height - 28px;
+                        for file[index] in root.files: Rectangle {
+                            height: 28px;
+                            Rectangle {
+                                x: 4px;
+                                width: parent.width - 8px;
+                                border-radius: 3px;
+                                background: file.selected ? Theme.selection : row-touch.has-hover ? Theme.hover : transparent;
+                                accessible-role: list-item;
+                                accessible-label: file.name;
+                                accessible-item-selected: file.selected;
+                                accessible-item-selectable: true;
+                                accessible-item-index: index;
+
+                                HorizontalLayout {
+                                    Rectangle {
+                                        width: row-cols.name;
+                                        Cell {
+                                            x: 8px;
+                                            width: parent.width - 18px;
+                                            text: file.name;
+                                            color: Theme.text;
+                                        }
+                                        Tooltip {
+                                            text: @markdown("\{file.path}");
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: row-cols.duration;
+                                    }
+                                    Rectangle {
+                                        width: row-cols.size;
+                                        Cell {
+                                            x: 10px;
+                                            width: parent.width - 20px;
+                                            text: file.size;
+                                        }
+                                    }
+                                    Rectangle { width: row-cols.audio; }
+                                    Rectangle { width: row-cols.new-tracks; }
+                                    Rectangle { width: row-cols.status; }
+                                    Rectangle { width: row-cols.details; }
+                                    Rectangle { width: row-cols.progress; }
+                                }
+
+                                row-touch := TouchArea {
+                                    pointer-event(event) => {
+                                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                            keys.focus();
+                                            root.row-pressed(index, event.modifiers.control, event.modifiers.shift);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Files dragged over the window: outline the list and say what
+                    // dropping will do.
+                    if root.drag-active: Rectangle {
+                        x: 6px;
+                        y: 6px;
+                        width: parent.width - 12px;
+                        height: parent.height - 12px;
+                        border-width: 2px;
+                        border-radius: 4px;
+                        border-color: Theme.accent;
+                        background: Theme.drop-fill;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            Text {
+                                text: root.drag-heading;
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                            }
+                            if root.drag-detail != "": Text {
+                                text: root.drag-detail;
+                                font-size: Theme.body;
+                                color: Theme.text2;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Status bar
+            Rectangle {
+                height: 30px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: root.status-left;
+                        font-size: Theme.small;
+                        color: Theme.text2;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,8 +1,10 @@
 # Build plan: the Windows app
 
-Status: **plan only, waiting for Chris's GO** (written 2026-12-01). Nothing in
-this file has been built yet, except the movie recipe in section 1, which only
-uses programs that already exist.
+Status: written 2026-12-01. **Phase 1 released by Chris on 2026-12-01**
+(GO with his answers to section 6: full bit-for-bit check on by default; Add
+FLAC / Add TrueHD disabled on AC-3, DD+ and DD+ Atmos tracks; a portable zip,
+fully self-contained, with settings in a folder next to the exe). Phases 2 and
+3 wait for their own GO. Step log at the end of this file.
 
 The encoder is finished (`docs/ENCODER-PLAN.md`, steps 0 to 8 merged, Arc test 3
 passed on 2026-12-01 for 7.1, 5.1 and 6.1). This plan turns it into the app
@@ -229,13 +231,7 @@ GO phase 3 ─ C1 ─ real-movie Arc test ─ app-v0.1.0
 
 ## 7. Step log
 
-- **A2, 2026-12-01** (PR #21): `ffmpeg.exe` and `ffprobe.exe` cross-built in
-  CI (static, LGPL only, only Windows' own DLLs), configure options shared
-  with the Linux build; `mkvmerge.exe` added (official MKVToolNix 102.0,
-  SHA-256 pinned), because the engine writes with mkvmerge. Gate met on the
-  Windows runner: every reference clip decodes to the Linux build's PCM; the
-  film-like test file reads the same from long and non-ASCII paths, and
-  mkvmerge adding a FLAC track keeps every other stream intact (copying with
-  FFmpeg is no longer what the app does, so the gate's copy check runs on
-  mkvmerge). Findings: `docs/research/a2-windows-tools.md`. Estimate 45 to 90
-  min; real time TIME_PLACEHOLDER.
+| Step | Thread | Estimate | Real time | Notes |
+|---|---|---|---|---|
+| A1 | "Build app phase 1" (2026-12-01) | 60 to 90 min | about 60 min, plus 22 min CI | PR #22. Explorer drop through the winit hook, no Win32 fallback needed; accent from Slint's Fluent palette; Skia as the default renderer, not yet measured on a real PC: CI's Windows runner has no screen (`docs/research/app-a1-skeleton.md`). |
+| A2 | "Build our FFmpeg for Windows" (2026-12-01) | 45 to 90 min | about 95 min, plus about 75 min waiting on CI (one CI stop for billing) | PR #21. `ffmpeg.exe`/`ffprobe.exe` cross-built (static, LGPL only, only Windows' own DLLs), configure options shared with Linux; `mkvmerge.exe` official 102.0, SHA-256 pinned, because the engine writes with mkvmerge. Gate met on the Windows runner: same PCM as Linux on every reference clip, long and non-ASCII paths, mkvmerge keeps every stream (the copy check runs on mkvmerge, as the app no longer copies with FFmpeg). `docs/research/a2-windows-tools.md` |

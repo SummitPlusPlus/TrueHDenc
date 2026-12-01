@@ -10,6 +10,7 @@ structured 7.1 TrueHD stream. Part 2 is the Windows app.
 
 | Path | What it is |
 |---|---|
+| `app/` | The Windows app `DTS2TrueHD.exe` (Rust, Slint). Plan: `docs/APP-PLAN.md`; step A1: window, file list, Explorer drag and drop, portable settings in `data\` next to the exe. |
 | `encoder/thdenc/` | Our own TrueHD encoder library (Rust, Apache-2.0, clean-room). Step 0: empty skeleton. Plan: `docs/ENCODER-PLAN.md`. |
 | `encoder/thdenc-cli/` | `thdenc`: WAV or raw PCM in, `.thd` out, for the harness and Arc clips. |
 | `encoder/PROVENANCE.md` | Which sources each encoder module was written from. |

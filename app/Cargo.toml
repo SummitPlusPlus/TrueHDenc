@@ -1,0 +1,52 @@
+[package]
+name = "dts2truehd"
+description = "Windows app that adds Dolby TrueHD or FLAC tracks to MKV files (docs/APP-PLAN.md)"
+version = "0.1.0"
+edition.workspace = true
+# Slint 1.19 needs Rust 1.95.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "DTS2TrueHD"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned: the drop hook below is Slint's unstable winit 0.30 interface, which
+# may change in any release, so updates are a deliberate step.
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "accessibility",
+    "backend-winit",
+    "renderer-skia",
+    "renderer-femtovg",
+    "renderer-software",
+    "unstable-winit-030",
+    "raw-window-handle-06",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+
+[target.'cfg(not(windows))'.dependencies]
+# Development builds on Linux only; the app ships for Windows.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
+winresource = "0.1"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+
+# The workspace forbids unsafe code; Slint's generated UI code allows it
+# locally, which `forbid` doesn't permit, so the app denies it instead: the
+# app's own code still can't use `unsafe`.
+[lints.rust]
+unsafe_code = "deny"
