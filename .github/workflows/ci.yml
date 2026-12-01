@@ -3,7 +3,8 @@
 #
 # Every pull request (and pushes to main): Rust tests on Linux; on a pull
 # request the jobs below only run when their files changed (job "Rust
-# (Linux)" works that out). Nothing runs for changes to docs alone. The Windows
+# (Linux)" works that out). Nothing runs for changes to docs alone. The
+# Windows app's checks, build and zip (job "App (Windows)"); the Windows
 # build, zipped as thdenc-windows-x64 (a release on a thdenc-v* tag), which
 # must write the same bytes as the Linux build on the corpus (step 8); and
 # the harness on the quick sets (stress, real audio, awkward lengths) with every
@@ -129,9 +130,10 @@ jobs:
           cargo fmt --all --check
           cargo fmt --all --check --manifest-path tools/thdcheck/Cargo.toml
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # The app (Slint) is checked on Windows, in the App job.
+        run: cargo clippy --workspace --exclude dts2truehd --all-targets -- -D warnings
       - name: Encoder tests
-        run: cargo test --workspace --release
+        run: cargo test --workspace --exclude dts2truehd --release
       - name: Checker tests (needs ffmpeg for the references)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
@@ -200,11 +202,11 @@ jobs:
             tools/thdcheck -> target
       - name: Build encoder and checker
         run: |
-          cargo build --workspace --release
+          cargo build --workspace --exclude dts2truehd --release
           cargo build --release --manifest-path tools/thdcheck/Cargo.toml
       - name: Unit tests (no ffmpeg needed)
         run: |
-          cargo test --workspace --release
+          cargo test --workspace --exclude dts2truehd --release
           cargo test --release --manifest-path tools/thdcheck/Cargo.toml --lib --bins
       - name: The program starts
         run: target/release/thdenc.exe --version
@@ -249,6 +251,68 @@ jobs:
           $zip = "out/thdenc-${{ github.ref_name }}-windows-x64.zip"
           Copy-Item $env:ZIP $zip
           gh release create "${{ github.ref_name }}" $zip --title "thdenc ${{ github.ref_name }} for Windows x64" --notes "thdenc.exe (encoder) and thdcheck.exe (strict checker), built by CI from ${{ github.sha }}. The Linux build writes the same bytes on the test corpus."
+
+  # The Windows app (docs/APP-PLAN.md, step A1): lint and tests, the release
+  # build, a start on the runner with each Slint renderer (time to the first
+  # frame and a picture of it, light and dark), and the portable zip.
+  app-windows:
+    name: App (Windows)
+    needs: [rust-linux]
+    if: needs.rust-linux.outputs.app == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app
+      - name: Clippy
+        run: cargo clippy -p dts2truehd --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test -p dts2truehd
+      - name: Build
+        run: cargo build -p dts2truehd --release
+      - name: Start with each renderer
+        shell: pwsh
+        run: |
+          $exe = "target/release/DTS2TrueHD.exe"
+          $out = New-Item -ItemType Directory -Force out/startup-check
+          $movies = New-Item -ItemType Directory -Force out/movies
+          foreach ($n in "Sicario (2015)", "Arrival (2016)", "Amélie (2001)", "Blade Runner 2049 (2017)") {
+            $f = [IO.File]::Create("$movies/$n.mkv"); $f.SetLength(3GB); $f.Close()
+          }
+          $failed = $false
+          foreach ($r in "skia", "femtovg", "software") {
+            foreach ($theme in "light", "dark") {
+              $env:SLINT_BACKEND = "winit-$r"
+              $png = "$out/$r-$theme.png"
+              $p = Start-Process $exe -ArgumentList "--startup-check", "`"$png`"", "--theme", $theme, "`"$movies`"" -PassThru -Wait
+              $json = [IO.Path]::ChangeExtension($png, "json")
+              if (Test-Path $json) { "$r $theme`: " + (Get-Content $json -Raw) } else { "$r $theme`: no frame (exit $($p.ExitCode))"; if ($r -eq "skia") { $failed = $true } }
+            }
+          }
+          if ($failed) { throw "The app didn't draw a frame with its default renderer" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-startup-check
+          path: out/startup-check
+      - name: Zip
+        shell: pwsh
+        run: |
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $name = "DTS2TrueHD-windows-x64-$sha"
+          New-Item -ItemType Directory -Force "out/$name" | Out-Null
+          Copy-Item target/release/DTS2TrueHD.exe "out/$name/"
+          (Get-Content app/README-windows.txt) -join "`r`n" | Set-Content -NoNewline "out/$name/README.txt"
+          "ZIPNAME=$name" | Out-File -Append $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIPNAME }}
+          path: out/${{ env.ZIPNAME }}/*
 
   ffmpeg:
     name: FFmpeg n9.1 (pinned)
