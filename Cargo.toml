@@ -3,7 +3,7 @@
 # independent judge, keeps its own lock file and shares no code with it.
 [workspace]
 resolver = "2"
-members = ["encoder/thdenc", "encoder/thdenc-cli"]
+members = ["encoder/thdenc", "encoder/thdenc-cli", "app"]
 exclude = ["tools/thdcheck", "build"]
 
 [workspace.package]
