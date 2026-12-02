@@ -1,0 +1,46 @@
+
+Verification Summary
+====================
+
+Stream Information
+  Input                       thd/D0.thd
+  Format Sync                 FBA (F8726FBA)
+  Sampling rate               48000 Hz
+  Number of substreams        3
+  substream_info              0x7C
+
+Stream Measurements
+  Access units                71936
+  Duration                    00:00:59.946
+  Access unit size            315.93 bytes average, 896 bytes maximum
+  Maximum data rate           4697.6 kbps, at access unit 5504
+  Maximum FIFO latency        859 samples (17.896 ms)
+
+Substream Properties
+                                      ss0        ss1        ss2
+  Restart sync word                  31EA       31EB       31EB
+  Channels                           0..1       2..5       6..7
+  Max matrix channel                    1          5          7
+  Maximum FIFO depth                 3434       4846       2936
+  Allowed FIFO depth                30000      60000      30000
+
+Cumulative FIFO Depth
+                                   stream   overhead      total    allowed
+  2-channel decoder                  3434        160       3594      30000
+  6-channel decoder                  8280        204       8484      90000
+  8-channel decoder                 11216        248      11464     120000
+  16-channel decoder                            no 16-channel presentation
+  Whole stream                      11216        248      11464     120000
+
+Disc Format Validity
+  DVD-Audio                   no
+  HD DVD-Video                yes
+  BluRay                      yes
+
+Diagnostics
+  Fatal                       0
+  Errors                      0
+  Warnings                    0
+  Info                        0
+  Verdict                     CONFORMANT
+

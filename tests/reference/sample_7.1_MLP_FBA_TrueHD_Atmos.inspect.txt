@@ -1,0 +1,55 @@
+access units: 71936  major syncs: 562  duration: 59.947 s  avg: 3592.8 kbps  peak AU: 11942.4 kbps
+major sync variants: 32
+  stream_type: 0xba
+  sample_rate: 48000
+  num_substreams: 4
+  substream_info: 0xcc
+  extended_substream_info: 1
+  multichannel_type6ch: 0
+  multichannel_type8ch: 0
+  ch2_presentation_mod: 0
+  ch6_presentation_mod: 1
+  ch8_presentation_mod: 0
+  flags: 0x1000
+  is_vbr: 1
+  peak_bitrate_bps: 5883000
+  ch2_control_enabled: 0
+  ch6_control_enabled: 0
+  ch8_control_enabled: 0
+  ch6_source_format: 0
+  ch8_source_format: 0
+  ch8_dialnorm: 27
+  ch8_mixlevel: 35
+  extra_channel_meaning_present: 1
+  header_size: 32
+  checksum_ok: True
+  channel_arrangement6: 0xf LR+C+LFE+LRs -> L R C LFE Ls Rs
+  channel_arrangement8: 0x4f LR+C+LFE+LRs+LRrs -> L R C LFE Ls Rs Lrs Rrs
+substream 0: avg 638.7 kbps, restart variants 562
+  sync 0x31ea  channels 0..1  max_matrix_channel 1  noise_shift 0  max_output_bits 20  ch_assign [0, 1]  checksum_ok True
+  2 primitive matrices:
+    out ch1 frac_bits 14 lsb_bypass 0: [-0.309326, -0.510193, 0.0, 0.0]
+    out ch0 frac_bits 14 lsb_bypass 0: [-0.492371, 0.028503, 0.0, 0.0]
+substream 1: avg 692.0 kbps, restart variants 562
+  sync 0x31eb  channels 2..5  max_matrix_channel 5  noise_shift 0  max_output_bits 21  ch_assign [0, 1, 2, 3, 4, 5]  checksum_ok True
+  6 primitive matrices:
+    out ch3 frac_bits 9 lsb_bypass 0 noise_shift 0: [0.0, -0.001953, -0.005859, -1.0, -0.005859, -0.005859]
+    out ch5 frac_bits 5 lsb_bypass 0 noise_shift 0: [-0.125, -0.0625, 0.0625, 0.09375, 0.03125, -1.0]
+    out ch2 frac_bits 5 lsb_bypass 0 noise_shift 0: [-0.65625, -0.40625, -1.0, 0.0625, 0.28125, -0.5]
+    out ch4 frac_bits 8 lsb_bypass 0 noise_shift 0: [-0.015625, 0.0, -0.011719, -0.019531, -1.0, 0.980469]
+    out ch0 frac_bits 14 lsb_bypass 0 noise_shift 7: [-1.0, -0.028992, -0.707947, 0.0, -0.595642, 0.0]
+    out ch1 frac_bits 14 lsb_bypass 0 noise_shift 7: [0.617249, -1.0, -0.270996, 0.0, 0.367676, -0.595642]
+substream 2: avg 1943.7 kbps, restart variants 74
+  sync 0x31eb  channels 0..7  max_matrix_channel 7  noise_shift 0  max_output_bits 21  ch_assign [0, 5, 3, 2, 1, 6, 4, 7]  checksum_ok True
+  8 primitive matrices:
+    out ch0 frac_bits 13 lsb_bypass 0 noise_shift 0: [-1.224731, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    out ch1 frac_bits 13 lsb_bypass 0 noise_shift 0: [0.0, 1.191895, 0.0, 0.0, 0.0, -0.001587, -0.022461, 0.0]
+    out ch4 frac_bits 0 lsb_bypass 0 noise_shift 0: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    out ch2 frac_bits 0 lsb_bypass 0 noise_shift 0: [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    out ch3 frac_bits 0 lsb_bypass 0 noise_shift 0: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    out ch7 frac_bits 14 lsb_bypass 0 noise_shift 0: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.683899]
+    out ch6 frac_bits 13 lsb_bypass 0 noise_shift 0: [0.0, 0.053467, 0.0, 0.0, 0.0, 0.120239, 1.680176, 0.0]
+    out ch5 frac_bits 14 lsb_bypass 0 noise_shift 0: [0.0, -0.003845, 0.0, 0.0, 0.0, -1.688171, 0.071533, 0.0]
+substream 3: avg 182.4 kbps, restart variants 1
+  sync 0x31ec: Atmos 16-channel presentation restart header (not decoded)
+errors: 0

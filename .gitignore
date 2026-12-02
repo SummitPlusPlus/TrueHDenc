@@ -1,0 +1,9 @@
+build/
+__pycache__/
+*.pyc
+tests/out/
+*.log
+target/
+*.whl
+tests/reference/*.mka
+tests/reference/*.ac3

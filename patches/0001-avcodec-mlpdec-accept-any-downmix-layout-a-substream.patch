@@ -1,0 +1,37 @@
+From 746c95ca66dcfedb1967a4c0db8e3beeca89436b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 11:54:52 +0000
+Subject: [PATCH] avcodec/mlpdec: accept any downmix layout a substream carries
+
+Since 530ca627a the decoder takes -downmix stereo, 5.0 and 5.1 only and
+decodes the whole stream for any other layout. A TrueHD stream's 6ch
+presentation may also be 3.0, 3.1, quad and so on (Dolby TrueHD spec,
+Table 7), e.g. the 3.0 presentation of an LCRS stream. Keep the requested
+layout and let read_major_sync pick the first substream that carries it,
+as FFmpeg 6.1 did. A layout no substream carries still decodes everything.
+---
+ libavcodec/mlpdec.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/libavcodec/mlpdec.c b/libavcodec/mlpdec.c
+index 580efc3cf..b2e176883 100644
+--- a/libavcodec/mlpdec.c
++++ b/libavcodec/mlpdec.c
+@@ -319,10 +319,10 @@ static av_cold int mlp_decode_init(AVCodecContext *avctx)
+             av_channel_layout_uninit(&avctx->ch_layout);
+             avctx->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1;
+         }
+-        else {
+-          av_log(avctx, AV_LOG_WARNING, "Invalid downmix layout\n");
+-            av_channel_layout_uninit(&m->downmix_layout);
+-        }
++        /* Any other layout is looked for among the substreams (read_major_sync):
++         * the first one that carries it is decoded, so a 3.0 or 3.1
++         * presentation can be asked for too. If none carries it, everything
++         * is decoded. */
+     }
+ 
+     ff_thread_once(&init_static_once, init_static);
+-- 
+2.43.0
+

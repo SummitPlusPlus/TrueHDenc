@@ -1,0 +1,20 @@
+[package]
+name = "thdenc"
+description = "Dolby TrueHD (MLP FBA) encoder, written clean-room from public sources"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No runtime dependencies (docs/ENCODER-PLAN.md, Design).
+[dependencies]
+
+[lints]
+workspace = true
+
+# Tests only: our strict checker judges every stream the tests write. It
+# shares no code with the encoder and is not part of the library.
+[dev-dependencies]
+thdcheck = { path = "../../tools/thdcheck" }

@@ -1,0 +1,54 @@
+warning  restart_header.invalid_hires_output_timing     au 80 @0x1640+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+warning  restart_header.invalid_hires_output_timing     au 80 @0x16B2+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+warning  restart_header.invalid_hires_output_timing     au 176 @0x2D80+4
+         Invalid hires_output_timing field starting in au 0, extra 0 in the datafield
+
+  restart_header.invalid_hires_output_timing: 3 shown, 1497 suppressed (au 80 .. 71984, 750 access units)
+
+Verification Summary
+====================
+
+Stream Information
+  Input                       thd/E.thd
+  Format Sync                 FBA (F8726FBA)
+  Sampling rate               48000 Hz
+  Number of substreams        2
+  substream_info              0x3C
+
+Stream Measurements
+  Access units                72000
+  Duration                    00:01:00.000
+  Access unit size            38.30 bytes average, 238 bytes maximum
+  Maximum data rate           2284.8 kbps, at access unit 9520
+  Maximum FIFO latency        40 samples (0.833 ms)
+
+Substream Properties
+                                      ss0        ss1
+  Restart sync word                  31EA       31EA
+  Channels                           0..1       2..5
+  Max matrix channel                    1          5
+  Maximum FIFO depth                  252        286
+  Allowed FIFO depth                30000      60000
+
+Cumulative FIFO Depth
+                                   stream   overhead      total    allowed
+  2-channel decoder                   252         46        298      30000
+  6-channel decoder                   344         52        396      90000
+  8-channel decoder                   344         52        396     120000
+  16-channel decoder                            no 16-channel presentation
+  Whole stream                        344         52        396     120000
+
+Disc Format Validity
+  DVD-Audio                   no
+  HD DVD-Video                yes
+  BluRay                      yes
+
+Diagnostics
+  Fatal                       0
+  Errors                      0
+  Warnings                    1500
+  Info                        0
+  Verdict                     CONFORMANT (worst: warning)
+

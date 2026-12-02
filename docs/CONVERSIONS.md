@@ -1,0 +1,196 @@
+# Source formats and what we can convert them into
+
+This table is the single place that says which audio tracks the project can
+turn into which new tracks, and how well. **Update it in the same change as any
+code, patch or build change that affects decoding or encoding.**
+
+Last updated: 2026-11-30 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC-3 / AC-3 rows added; TrueHD Atmos, DD+ Atmos and AC-3 added as future targets; strict checker added, no mark changed; encoder step 0: `thdenc` skeleton and stricter harness, no mark changed; encoder step 1: `thdenc` writes mono and stereo TrueHD without compression, no mark changed; encoder step 2: `thdenc` compresses mono and stereo losslessly, no mark changed; encoder step 3: `thdenc` writes 5.1 with a real stereo downmix, no mark changed; encoder step 4: `thdenc` writes 7.1 in three substreams with real 5.1 and stereo downmixes, no mark changed until the Arc has played it; 2026-12-01, encoder step 5: `thdenc` streams are smaller and are encoded on several cores, no mark changed; encoder step 6: Dolby's arrival schedule and decoder buffers, loud high-rate audio no longer refused unless it exceeds 18 Mbit/s for good, no mark changed; encoder step 7: `thdenc` writes every layout from mono to 7.1 that a source has, row for the other layouts added, first FFmpeg patch (TrueHD decoder: `-downmix` accepts any layout a substream carries), no existing mark changed; encoder step 8: `thdenc.exe` for Windows x64, byte for byte the Linux build's streams, and the Arc test 3 kit, no mark changed until Chris has played the kit; Arc test 3 passed 2026-12-01: TrueHD 7.1 and 5.1 with `thdenc` become ✅, the other layouts ⚠️; app step A1: the app's window, file list and drag and drop, no conversion yet, no mark changed; app step A2: our FFmpeg for Windows decodes every reference clip to the Linux build's PCM, the Linux build's configure list is widened, and the app writes with the official mkvmerge, no mark changed; app step A3: the app's conversion engine `app-core` makes every ✅ and ⚠️ cell of the FLAC and TrueHD columns, bit for bit, and writes the new file with mkvmerge; row for FLAC and PCM sources added; no mark changed).
+
+## Targets
+
+- **FLAC**: lossless, any layout up to 7.1, 16 or 24-bit. Plex decodes it to multichannel PCM, which the Arc Ultra accepts up to 7.1.
+- **TrueHD**: Dolby's lossless codec, bitstreamed by Plex to the Arc Ultra. The stock FFmpeg encoder is experimental and limited to 5.1; 7.1 is what Part 1 of the plan is building.
+- **TrueHD Atmos** (future): TrueHD with an Atmos object presentation (4th substream).
+- **DD+ Atmos** (future): E-AC-3 with Joint Object Coding.
+- **AC-3** (future): Dolby Digital, up to 5.1. FFmpeg has a native AC-3 encoder, but the app does not offer it yet.
+
+## Legend
+
+| Mark | Meaning |
+|---|---|
+| ✅ | Works today and verified: the new track decodes to exactly the samples the source decodes to |
+| ⚠️ | Works, with a caveat (see notes) |
+| 🔧 | In progress: needs the 7.1 TrueHD encoder (Part 1) |
+| ⏳ | Not supported yet: wanted for the future, no work started |
+| ➖ | Same format as the source: keep the original track |
+| ❌ | Not worth it: only loses quality or objects compared to the original |
+
+## Table
+
+| Source track | What FFmpeg decodes | → FLAC | → TrueHD | → TrueHD Atmos | → DD+ Atmos | → AC-3 | Notes |
+|---|---|---|---|---|---|---|---|
+| DTS-HD Master Audio 7.1 | 7.1, 24-bit, lossless | ✅ 7.1 / 24-bit | ✅ 7.1 | ⏳ | ⏳ | ⏳ 5.1 | The main use case. Our encoder `thdenc` writes it (three substreams with real 5.1 and stereo downmixes); the Arc Ultra plays it as Dolby TrueHD 7.1 (Arc test 3, 2026-12-01). The app's engine `app-core` makes both new tracks (step A3). Stock FFmpeg would silently downmix TrueHD to 5.1. AC-3 is 5.1 at most, so 7.1 sources need a downmix |
+| DTS-HD MA 5.1 | 5.1, lossless | ✅ 5.1 | ✅ 5.1 | ⏳ | ⏳ | ⏳ | With `thdenc` (two substreams with a real stereo downmix; played as Dolby TrueHD 5.1 in Arc test 3). No 5.1 MA clip yet (same decoder path as MA 7.1). Stock FFmpeg TrueHD 5.1, which `thdenc` replaces, decodes bit-exactly in FFmpeg, but its stereo layer is the raw L/R channels (not a downmix), and the independent truehdd decoder disagrees on some signals (see `docs/research/phase1-findings.md`) |
+| DTS-HD MA + DTS:X | the 7.1 bed only, lossless | ✅ 7.1 bed | ✅ 7.1 bed | ⏳ | ⏳ | ⏳ 5.1 | Height/object data cannot be decoded by any open decoder, so it is lost. Label the new track "7.1", not "7.1.4"; an Atmos target could only carry the 7.1 bed |
+| DTS-HD High Resolution 7.1 | 7.1, lossy | ✅ 7.1 / 24-bit | ✅ 7.1 | ⏳ | ⏳ | ⏳ 5.1 | Decode with `-flags bitexact` (fixed-point DTS decoder, 24-bit integer output); FLAC then stores exactly the decoded audio. Without it the decoder outputs float, and converting to 24-bit adds a rounding step |
+| DTS 5.1 (core) | 5.1, lossy | ✅ 5.1 / 24-bit | ✅ 5.1 | ⏳ | ⏳ | ⏳ | As above: decode with `-flags bitexact`. TrueHD with `thdenc`, as for DTS-HD MA 5.1 |
+| DTS-HD MA / DTS / PCM in another layout: 2.1, 3.0, 3.1, 4.0 (L C R S), 4.1, quad, quad + LFE, 5.0, 6.0, 6.1 (DTS-ES), 7.0 | that layout, lossless or lossy | ⚠️ that layout | ⚠️ that layout | ⏳ | ⏳ | ⏳ | `thdenc` writes all of them with a real stereo downmix, and 6.0, 6.1, 7.0, 4.0 and 4.1 with a 5.x or 3.x downmix too (`docs/research/step7-layouts-and-rates.md`). The app's engine converts each of them bit for bit (step A3; hexagonal and 6.1(back) are reordered to the side pair). Of these, only 6.1 has been played on the Arc (shown as Dolby TrueHD 6.1, Arc test 3); the others are checker-clean and lossless but unplayed. No real clip in these layouts yet; the harness cuts them from the 7.1 clips. FLAC carries any layout, but no clip in these layouts has been checked. Layouts with wides, front-centre pairs or heights (7.1(wide)) are refused with a message; FLAC is the fallback for them |
+| FLAC or PCM, mono to 7.1 | that layout, lossless | ✅ PCM / ➖ FLAC | ✅ 5.1 and 7.1, ⚠️ other layouts | ⏳ | ⏳ | ⏳ | Lossless sources. Checked by the app's engine (step A3) with generated FLAC and PCM tracks in MKV: every layout of the row above plus mono, stereo, 5.1 and 7.1, 16 and 24-bit, 44.1 to 192 kHz (7.1 up to 96 kHz). PCM in Matroska has no channel mask, so 6 and 8 channels are taken as 5.1 and 7.1 |
+| Dolby TrueHD 7.1 | 7.1, 24-bit | ✅ 7.1 / 24-bit | ➖ | ⏳ | ⏳ | ⏳ 5.1 | The Arc plays it natively |
+| Dolby TrueHD + Atmos | the 7.1 fallback layer only | ⚠️ 7.1 | ❌ | ➖ | ⏳ | ⏳ 5.1 | FLAC is a bit-exact copy of the 7.1 fallback, without the Atmos objects. TrueHD Atmos → DD+ Atmos would need the Atmos objects decoded, which FFmpeg cannot do |
+| Dolby Digital Plus + Atmos (E-AC-3 JOC) | the bed only (5.1 or 7.1), lossy | ❌ | ❌ | ⏳ | ➖ | ⏳ 5.1 | The Arc plays DD+ Atmos natively, so the app offers no new track for it (Chris, 2026-12-01). Clips with 5.1 beds (streaming style) and 7.1 beds (Blu-ray style, AC-3 core + dependent substream) decode cleanly |
+| Dolby Digital Plus (E-AC-3) 5.1 / 7.1 | 5.1 or 7.1, lossy | ❌ | ❌ | ⏳ | ⏳ | ⏳ 5.1 | The Arc plays DD+ natively, so the app offers no new track for it (Sonos users report the app showing "Dolby Digital Plus 7.1") |
+| Dolby Digital (AC-3) 5.1 | 5.1, lossy | ❌ | ❌ | ⏳ | ⏳ | ➖ | The Arc plays it natively; the app offers no new track for it |
+| Dolby Digital Surround EX (AC-3) | 5.1; the back centre is matrixed into the surrounds | ❌ | ❌ | ⏳ | ⏳ | ➖ | A 6.1 track can only be derived by matrix-decoding, which is not lossless. Flagged and unflagged clips both decode as 5.1 |
+
+Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, AC-3) stacks two lossy generations. The table lists those cells as ⏳ because they are wanted, not because they are recommended.
+
+## How each mark was checked
+
+- FLAC ✅ rows: each reference clip in `tests/reference/` was encoded with
+  `ffmpeg -c:a flac -compression_level 8` (pinned n9.1 build) and decoded again.
+  The 32-bit PCM of the source decode and the FLAC decode were byte-identical,
+  and the FLAC kept the layout and 24-bit depth.
+- TrueHD rows: `tests/harness.py` baseline (see `docs/research/`).
+- TrueHD ⚠️ 5.1: the strict checker `tools/thdcheck` rates stock FFmpeg 5.1
+  TrueHD as PASS WITH WARNINGS (no error; the stereo layer is not a downmix, the
+  high-resolution timing field is not written, the declared peak rate is never
+  reached), and the Arc Ultra plays it as Dolby TrueHD 5.1 (Arc test 2, clip E).
+- TrueHD 🔧 7.1: becomes ✅ only when our encoder's output gets PASS from
+  `tools/thdcheck`, is lossless in the harness and plays on the Arc.
+- Our encoder `thdenc` after step 1 of `docs/ENCODER-PLAN.md`: mono and stereo
+  only, stored without compression (about 4 % larger than the PCM). All 74
+  mono and stereo harness cases get PASS from `thdcheck` with no warning,
+  decode to the source in FFmpeg, truehdd and `thdcheck`, and pass
+  `truehdd verify` with no diagnostic (`docs/research/step1-bitstream-core.md`).
+  No row of the table is a mono or stereo source and the app does not call
+  `thdenc` yet, so no mark changes. Not yet played on the Arc.
+- `thdenc` after step 2: still mono and stereo only, now compressed (FIR and
+  IIR prediction, Huffman codes). All 81 mono and stereo harness cases,
+  seven of them real audio cut from the reference clips, get PASS from
+  `thdcheck` with no warning, decode to the source in FFmpeg, truehdd and
+  `thdcheck`, and pass `truehdd verify` with no diagnostic. On the real audio
+  the streams are 7.8 % smaller than FFmpeg's encoder writes and 1.3 % smaller
+  than hz-mlp's (`docs/research/step2-lossless-coding.md`). No mark changes,
+  for the same reasons. Not yet played on the Arc.
+- `thdenc` after step 3: mono, stereo and 5.1. A 5.1 stream has two
+  substreams, and the first one is a real stereo downmix (the ITU-R BS.775
+  downmix at −7.7 dB, so it cannot overload), which stock FFmpeg's 5.1
+  streams lack. 59 of 61 5.1 harness cases are written, four of them real
+  5.1 cut from the reference clips; the other two are 24-bit noise at 176.4
+  and 192 kHz, which is above 18 Mbit/s and has to be refused. All 59 decode
+  to the source at 6 channels in FFmpeg, truehdd and `thdcheck`, their stereo
+  presentation is the same PCM in all three and within 2.24 LSBs of the
+  documented downmix, `thdcheck` says PASS with no warning, `truehdd verify`
+  has no diagnostic and FFmpeg packs them into MAT without a warning
+  (`docs/research/step3-surround-fold.md`). The ⚠️ 5.1 marks stay: they
+  describe what the app can do today, the app does not call `thdenc` yet,
+  and our 5.1 has not been played on the Arc. Loud 24-bit 5.1 at 176.4 and
+  192 kHz can still be refused until step 6 (same note, §4).
+- `thdenc` after step 4: mono, stereo, 5.1 and 7.1 (7.1 up to 96 kHz). A 7.1
+  stream is laid out like Dolby's own: three substreams, `substream_info`
+  0x7C, a stereo downmix in the first, a 5.1 downmix in the first two, and
+  the eight channels bit for bit in all three. The input is taken in the
+  order FFmpeg decodes DTS-HD MA to (back pair before side pair). Verified on the whole 7.1 test corpus (52 encoded cases, 3 of them real
+  clips): eight channels bit for bit in FFmpeg n9.1, truehdd and `thdcheck`;
+  the 5.1 and stereo downmixes identical in all three and within 2.5 and
+  1.96 LSBs of the documented downmix; `thdcheck` PASS with no warning
+  (`docs/research/step4-seven-one.md`). 7.1 above 96 kHz is refused (on no
+  disc format); very loud 24-bit 7.1 at 88.2 and 96 kHz can be refused until
+  step 6.
+  The 🔧 7.1 marks stay until the Arc has played our 7.1: the clips for that
+  check are in the project files under `arc-check-step4/`, and the app does
+  not call `thdenc` yet. DTS:X still yields the 7.1 bed only.
+- `thdenc` after step 5: the same layouts and sample rates, smaller and
+  faster. Channels are predicted from each other inside the downmix
+  structure, and restart intervals are encoded on several cores with the
+  same bytes for any number of threads. On the PCM of Dolby's own 7.1
+  reference our stream with both downmixes is 0.904 × the size of Dolby's;
+  on real audio every mono, stereo and 5.1 stream is smaller than FFmpeg's
+  and hz-mlp's. The 7.1 of a DTS-HD MA clip is 2.6 % smaller than hz-mlp's
+  7.1 (which has no downmix), the Dolby reference and the DTS:X bed 1.9 %
+  and 3.2 % larger. A minute of 7.1 at 48 kHz takes 5.0 to 5.7 s on four
+  cores. Verified on the whole local corpus (196 encoded cases in mono,
+  stereo, 5.1 and 7.1, 14 of them real clips): `thdcheck` PASS with no
+  warning and bit for bit in FFmpeg n9.1; and with `tests/harness.py` and
+  `tests/gate.py` on every 5.1 and 7.1 case (121 of 121: all three decoders
+  agree on every presentation, the stereo downmixes are within 3.2 and the
+  5.1 downmix within 3.0 input steps of the documented ones;
+  `docs/research/step5-size-and-speed.md`). What
+  can be decoded or encoded did not change, so no mark changes; the 🔧 7.1
+  marks still wait for the Arc and for the app to call `thdenc`.
+- `thdenc` after step 6: every access unit arrives as Dolby's encoder would
+  send it, with the lowest peak rate that keeps the decoder's delay within
+  75 ms and each decoder's buffer within its size. Loud 24-bit 7.1 at 88.2
+  and 96 kHz and 5.1 at 176.4 and 192 kHz are no longer refused for one
+  large access unit: only audio that needs more than 18 Mbit/s for longer
+  than the buffer can carry is refused (full-scale noise, never real
+  audio), with a message saying so. Mix levels in the metadata as Dolby
+  writes them; dialogue levels stay at "no level change"; still no DRC.
+  Verified with `thdcheck` (PASS with no warning, every unit on Dolby's
+  schedule), `truehdd verify` (silent) and FFmpeg's MAT packer (no warning)
+  on the corpus and on a two-hour 7.1 stream made of the real clips
+  (`scripts/long-stream.sh`), which FFmpeg also decodes bit for bit
+  (`docs/research/step6-timing-and-buffers.md`). The 🔧 7.1 marks still
+  wait for the Arc and for the app to call `thdenc`.
+- `thdenc` after step 7: every layout from mono to 7.1 that a source has (the
+  new row above), each with a real stereo downmix. 6.0, 6.1, 7.0, 4.0 and
+  4.1 use three substreams like Dolby's 7.1, with a 5.1, 5.0, 3.1 or 3.0
+  downmix for 6-channel decoders. More than six channels go up to 96 kHz, as
+  on Blu-ray. Every other channel layout is refused with a message that names
+  its channels. Mono, stereo, 5.1 and 7.1 are byte for byte the streams of
+  step 6. Verified in the Rust tests (every layout at every rate and at 16, 20
+  and 24 bits, 120 random configurations, a 30-minute soak in CI: `thdcheck`
+  PASS with no warning and bit for bit) and on the whole harness corpus with
+  FFmpeg n9.1, truehdd and `thdcheck` (`docs/research/step7-layouts-and-rates.md`
+  §7). FFmpeg is now built with `patches/0001`, so `-downmix` also selects
+  the 3.0 and 3.1 presentation of 4.0 and 4.1 (stock n9.1 takes stereo, 5.0
+  and 5.1 only). The patch changes no decoded sample: every other request
+  decodes as before, checked on the same corpus. The new row is 🔧 until the app calls `thdenc` and the Arc has played
+  a clip with three substreams and a back centre (6.1).
+- `thdenc` after step 8: built for Windows x64 by CI (`thdenc-windows-x64`
+  zip, with `thdcheck.exe`). On every pull request the Windows build encodes
+  the quick corpus (230 files: stress, real audio, awkward lengths, every
+  layout) on one thread and on all, and must write the same bytes as the
+  Linux build (`scripts/same-bytes.py`); the full corpus with full=true.
+  New option `--max-delay` (library: `Config::max_fifo_delay_ms`), which
+  only changes the arrival times and the peak rate; the default streams are
+  unchanged. The Arc test 3 kit (`docs/research/arc-test-3/RESULT-SHEET.md`)
+  has our 7.1, 5.1 and 6.1 with speaker pictures, the DTS-HD MA film at 72 ms
+  and at 18 ms of decoder delay, the loud film, and ten minutes of every 7.1
+  source; each clip gets PASS from `thdcheck`, decodes to its source in FFmpeg
+  n9.1 and packs into MAT without a warning. 🔧 stays until Chris has played it.
+- Arc test 3 (Chris, 2026-12-01, `docs/research/arc-test-3/`): every clip
+  played. The soundbar reported Dolby TrueHD 7.1 for our 7.1 clips, 5.1 for
+  our 5.1 and 6.1 for our 6.1, and held Dolby TrueHD 7.1 without a gap for
+  the whole ten-minute clip; 72 ms and 18 ms of decoder delay both play.
+  With the checks above, this meets the ✅ rule for TrueHD 7.1 and 5.1 from
+  `thdenc`. The app still has to call it.
+- App step A2 (2026-12-01, `docs/research/a2-windows-tools.md`): the app's
+  `ffmpeg.exe` / `ffprobe.exe` are our own build (pinned commit + `patches/`,
+  mingw-w64, static, LGPL only) and share their configure options with the
+  Linux build (`scripts/ffmpeg-config.sh`, now every demuxer, parser and
+  bitstream filter, plus the AC-3 fixed-point, big-endian, Blu-ray and DVD
+  PCM decoders and zlib). On a Windows runner every reference clip and the
+  test film decode to exactly the Linux build's PCM (MD5, by default and with
+  `-flags bitexact`) and read to the same packets; the same from long and
+  non-ASCII paths. Nothing that decodes changed, so no mark changes. The
+  app writes its files with the official `mkvmerge.exe` (MKVToolNix 102.0,
+  pinned); on Windows it adds a FLAC track bit for bit and keeps every
+  other stream's packets, flags, languages, chapters and attachments.
+- (E-)AC-3 rows: the clips in `tests/reference/` decode with zero errors (FFmpeg n9.1) and were checked with `subwoofa verify` (JOC flag and complexity index, Surround EX flag). That the Arc plays them natively comes from Sonos's published format support and user reports, not from our own hardware test.
+- App step A1 (2026-12-01, `docs/research/app-a1-skeleton.md`): `DTS2TrueHD.exe`
+  opens MKV files (drag and drop from Explorer, Add files…, Add folder…) and
+  lists them, but doesn't read their tracks or convert anything yet; Start
+  stays greyed out until the engine (step A3). No mark changes.
+- App step A3 (2026-12-01, `docs/research/app-engine.md`): the conversion
+  engine `app-core` (FFmpeg n9.1 decodes, `thdenc` and FFmpeg's FLAC encoder
+  encode, mkvmerge writes the new file) was run on every reference clip in
+  `tests/reference/` and on generated FLAC and PCM sources in every layout
+  of the table (`app-core/tests/engine.rs`). Each new track offered by a ✅ or
+  ⚠️ cell decodes from the new file to exactly the source track's PCM (FFmpeg's
+  md5 muxer); the ❌ and ➖ cells are not offered; 7.1(wide) and 7.1 above
+  96 kHz are refused for TrueHD with a message. Every other track of a
+  test film with Dolby Vision, PGS, attachments and IETF language tags is
+  copied packet for packet. No mark changed: the marks already described
+  what `thdenc` and FFmpeg do; the app's window (phase 2) still has to show it.
