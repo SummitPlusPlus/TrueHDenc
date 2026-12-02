@@ -1,0 +1,129 @@
+# Publishes a release when a merge into main raises a product's version
+# (docs/CI.md, Releases). Cloud sessions can't push tags
+# (docs/research/cloud-tag-push.md), so this workflow creates the tag itself,
+# with GITHUB_TOKEN, on the merge that CI has just checked.
+#
+# Runs after every CI run on main. For each product in scripts/release.py:
+# the version from its Cargo.toml, the tag "<prefix><version>". If that tag
+# already exists (the version didn't change), it does nothing. Otherwise it
+# takes the zip CI built and tested on that commit (for thdenc: the Windows
+# build that wrote the same bytes as Linux), tags the commit and publishes
+# the release with the CHANGELOG section as its notes. Nothing is built twice
+# and the release holds exactly what CI tested.
+#
+# "Run workflow" does the same for the newest successful CI run on main, to
+# retry a release that failed after CI passed.
+name: Release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  thdenc:
+    name: thdenc for Windows x64
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write   # the tag and the release
+      actions: read     # the zip from the CI run
+    steps:
+      - name: The CI run and its commit
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -z "$RUN_ID" ]; then
+            # "Run workflow": the newest successful CI run on main.
+            read -r RUN_ID SHA < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.id) \(.head_sha)"')
+          fi
+          [ -n "$RUN_ID" ] && [ -n "$SHA" ] || { echo "No successful CI run on main"; exit 1; }
+          echo "CI run $RUN_ID, commit $SHA"
+          echo "id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.run.outputs.sha }}
+          fetch-depth: 0
+      - name: Only a commit on main without disc clips
+        env:
+          SHA: ${{ steps.run.outputs.sha }}
+        run: |
+          # The commit must be on main's history. The rewrite of 2026-12-01 took the
+          # disc clips out of git; a commit from before it (476f052) still holds them,
+          # and a tag on it would make them public again.
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA is not on main"; exit 1; }
+          clips=$(git ls-tree -r --name-only "$SHA" -- tests/reference | grep -Ei '\.(mka|mkv|ac3|eac3|dts|thd|wav|flac)$' || true)
+          if [ -n "$clips" ]; then echo "$SHA holds disc clips, not releasing it:"; echo "$clips"; exit 1; fi
+      - name: Version and tag
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/release.py info thdenc --notes "$RUNNER_TEMP/notes.md" | tee -a "$GITHUB_OUTPUT"
+          tag=$(python3 scripts/release.py info thdenc | sed -n 's/^tag=//p')
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "Tag $tag already exists: version unchanged, nothing to release." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.new == 'true'
+        name: The zip CI built and tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.run.outputs.id }}
+          SHA: ${{ steps.run.outputs.sha }}
+        run: |
+          name="thdenc-windows-x64-${SHA:0:7}"
+          mkdir -p "out/$name"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "out/$name"
+          ls -l "out/$name"
+          for f in thdenc.exe thdcheck.exe LICENSE NOTICE README.txt; do
+            [ -f "out/$name/$f" ] || { echo "$f is missing from $name"; exit 1; }
+          done
+          # The exe says its version (thdenc --version prints "thdenc <version>").
+          grep -aq "${{ steps.version.outputs.version }}" "out/$name/thdenc.exe" || { echo "thdenc.exe doesn't hold version ${{ steps.version.outputs.version }}"; exit 1; }
+          zip="$PWD/out/${{ steps.version.outputs.tag }}-windows-x64.zip"
+          (cd "out/$name" && zip -9 -q "$zip" *)
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+      - if: steps.version.outputs.new == 'true'
+        name: Tag the commit and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.run.outputs.sha }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RUN_ID: ${{ steps.run.outputs.id }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo
+            echo "---"
+            echo "\`thdenc.exe\` (encoder) and \`thdcheck.exe\` (strict checker), built by CI from $SHA"
+            echo "([CI run](https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID)). The Linux build writes the same bytes on the test corpus."
+          } >> "$notes"
+          # GitHub creates the tag on $SHA. A tag made with GITHUB_TOKEN starts no other workflow.
+          gh release create "$TAG" "$ZIP" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --title "thdenc $VERSION for Windows x64" --notes-file "$notes"
+          url=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
+          echo "Published [$TAG]($url) on $SHA." | tee -a "$GITHUB_STEP_SUMMARY"

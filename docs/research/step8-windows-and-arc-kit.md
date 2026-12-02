@@ -8,8 +8,9 @@ Step 8 of `docs/ENCODER-PLAN.md`, 2026-12-01. Opus 5.5.
   `.github/workflows/ci.yml` on every pull request and push to main. The job
   zips `thdenc.exe`, `thdcheck.exe`, `LICENSE`, `NOTICE` and a short
   `README.txt` (`encoder/README-windows.txt`) and keeps the zip as the run's
-  artifact `thdenc-windows-x64-<commit>`. Pushing a tag `thdenc-v*` also
-  publishes the zip as a GitHub release.
+  artifact `thdenc-windows-x64-<commit>`. Since 2026-12-02 `release.yml`
+  publishes that zip as a GitHub release when a merge raises thdenc's version
+  (`docs/CI.md`, Releases); before, pushing a tag `thdenc-v*` did.
 - **Same bytes on Windows and Linux** (`scripts/same-bytes.py`): the Linux job
   generates the corpus, encodes every file on one thread and on all, and
   writes the SHA-256 of each stream. The Windows job restores the same corpus

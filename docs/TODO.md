@@ -99,11 +99,11 @@ The project's open work. Tick an item off in the same PR that finishes it.
       `docs/research/arc-test-3/RESULT-SHEET.md`. It replaces the early check after step 4.
       Then step 9 evaluates it: 7.1 to ✅ in `docs/CONVERSIONS.md`, or one difference per
       clip as in test 2.
-- [ ] Publish the first Windows release: tag `thdenc-v0.1.0` after Arc test 3 passed
-      (CI attaches the zip). Approved by Chris 2026-12-01, not pushed yet: cloud sessions
-      can't create tags. Tag current `main`, never `476f052` (pre-rewrite, holds the disc
-      clips). See `docs/research/cloud-tag-push.md`. Since 2026-12-02 the tag goes
-      into `SummitPlusPlus/TrueHDenc` (the old repository is retired).
+- [x] Publish the first Windows release `thdenc-v0.1.0` (approved by Chris 2026-12-01):
+      published 2026-12-02 by `release.yml` on the merge that raised thdenc to 0.1.0
+      (`docs/CI.md`, Releases). Cloud sessions can't push tags
+      (`docs/research/cloud-tag-push.md`), so the workflow tags the merge itself; it
+      never tags a commit that still holds the disc clips, such as `476f052`.
 - [ ] Next Arc kits: don't use the three DD+ Atmos JOC16 1280k excerpts as listening
       material: as FFmpeg decodes them they are front-left calibration noise
       (`docs/research/step8-windows-and-arc-kit.md` §4).
@@ -149,4 +149,8 @@ The project's open work. Tick an item off in the same PR that finishes it.
       cached views after the history rewrite (only the owner can; `docs/CI.md`).
 - [ ] Report to truehdd: `decode` keeps the end-of-stream padding when the last access unit
       carries a restart header (`docs/research/step1-bitstream-core.md`, section 6).
-- [ ] Build the app and `thdenc.exe` in CI and publish releases as a zip (encoder step 8).
+- [x] Publish releases automatically (2026-12-02): a merge that raises a version and adds
+      its CHANGELOG section makes `release.yml` tag the merge and publish the zip CI tested
+      (`docs/CI.md`, Releases). thdenc is wired in.
+- [ ] App releases: add the app to `scripts/release.py` and `release.yml` (tag `app-v<version>`,
+      `app/CHANGELOG.md`, the portable zip of step C1) when Chris gives the GO for them.

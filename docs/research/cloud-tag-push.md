@@ -1,5 +1,12 @@
 # Why cloud sessions can't create the release tag
 
+**Resolved 2026-12-02:** releases are published by `.github/workflows/release.yml`
+when a merge into `main` raises a version (Chris: "GitHub does it", the way his
+other project works). The workflow creates the tag with `GITHUB_TOKEN` on the
+merge CI has just tested, so no session pushes a tag. How it works:
+`docs/CI.md`, Releases. The first release, `thdenc-v0.1.0`, went out that way.
+The research below explains why a session can't do it itself.
+
 Research of 2026-12-02 for the tag `thdenc-v0.1.0` (first Windows release of
 thdenc). Sources: the Claude Code docs (fetched 2026-12-02), safe probes from a
 cloud session, and this repository's history and CI.
@@ -97,7 +104,8 @@ test), so thdenc is the same code, and `main`'s CI runs without the clips.
    CI then builds, checks the same bytes and publishes the release. Use a fresh clone of
    `SummitPlusPlus/TrueHDenc` (the project moved there on 2026-12-02); an old
    clone of DTS-To-TrueHD from before the history rewrite still holds `476f052`.
-2. **A "Release" workflow started by hand** (small build, needs Chris's GO once):
+2. **A "Release" workflow** (chosen 2026-12-02, in the form "runs on the merge"
+   rather than "started by hand"; see the note at the top). The original idea:
    a `workflow_dispatch` workflow with a version input that only runs on `main`,
    creates the tag with `GITHUB_TOKEN`, builds and publishes the release in the
    same run. A tag pushed with `GITHUB_TOKEN` starts no other workflow, so it must
