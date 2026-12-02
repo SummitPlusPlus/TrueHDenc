@@ -1,4 +1,10 @@
-# DTS-To-TrueHD
+# TrueHDenc
+
+The DTS-To-TrueHD project: our own TrueHD encoder `thdenc` and the Windows app
+`DTS2TrueHD`. It moved here from `SummitPlusPlus/DTS-To-TrueHD` on 2026-12-02 with
+its full git history; the old repository's pull requests are kept in
+`docs/history/` (see `docs/history/README.md`). "PR #N" in docs written before
+the move means the old repository's PR N.
 
 Tools to add FLAC or Dolby TrueHD audio tracks to MKV files so that 7.1 sources
 play as 7.1 on a Sonos Arc Ultra through Plex.

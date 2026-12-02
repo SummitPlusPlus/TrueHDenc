@@ -74,7 +74,7 @@ configure_line=$(sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"/\1/p' config.h
   echo "(commit $commit) with these patches applied:"
   for p in "${patches[@]}"; do echo "  patches/$p"; done
   echo
-  echo "Built from https://github.com/SummitPlusPlus/DTS-To-TrueHD at commit"
+  echo "Built from https://github.com/SummitPlusPlus/TrueHDenc at commit"
   echo "$repo_commit by scripts/build-ffmpeg-windows.sh, which applies the patches"
   echo "and runs FFmpeg's configure with:"
   echo

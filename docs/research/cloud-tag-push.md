@@ -91,11 +91,12 @@ test), so thdenc is the same code, and `main`'s CI runs without the clips.
 1. **Chris pushes the tag from his PC** (one minute, needs Chris every release):
    ```
    git fetch origin
-   git tag thdenc-v0.1.0 origin/main
+   git tag thdenc-v0.1.0 origin/main   # in a clone of SummitPlusPlus/TrueHDenc
    git push origin thdenc-v0.1.0
    ```
-   CI then builds, checks the same bytes and publishes the release. If the local
-   clone predates the history rewrite, clone again first.
+   CI then builds, checks the same bytes and publishes the release. Use a fresh clone of
+   `SummitPlusPlus/TrueHDenc` (the project moved there on 2026-12-02); an old
+   clone of DTS-To-TrueHD from before the history rewrite still holds `476f052`.
 2. **A "Release" workflow started by hand** (small build, needs Chris's GO once):
    a `workflow_dispatch` workflow with a version input that only runs on `main`,
    creates the tag with `GITHUB_TOKEN`, builds and publishes the release in the
