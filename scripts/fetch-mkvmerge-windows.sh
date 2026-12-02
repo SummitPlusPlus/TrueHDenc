@@ -25,7 +25,7 @@
 set -euo pipefail
 VERSION=102.0
 SHA256=cd63c42caee3d9e5b631e029657b3bd322beba77e150cecbfc9ae4923638b049
-SOURCE_SHA256=
+SOURCE_SHA256=9f0a810f17c7df8adb9064a3a41d5784399be412d19704cf080745ad7d45da30
 
 if [ "${1:-}" = --source ]; then
   OUT="${2:?usage: $0 --source OUT-DIR}"
