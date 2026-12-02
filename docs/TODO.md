@@ -20,8 +20,10 @@ The project's open work. Tick an item off in the same PR that finishes it.
       hovered file events). Show "About Slint" in the About dialog (royalty-free
       license). Done in step A1, no Win32 fallback needed
       (`docs/research/app-a1-skeleton.md` §1).
-- [ ] Step B1/B2: confirm the drop overlay's text for a drag with no MKV file in it
-      ("Only MKV files can be added", not in the mockup), draw the About window
+- [x] Step B1 (2026-12-02, approved): Settings, When done countdown, Show log,
+      Destination already exists and the no-MKV drag ("Can't add these files") drawn as
+      mockup frames 7 to 11. B3 builds them exactly as drawn.
+- [ ] Step B2: draw the About window
       (A1 has a plain one), and decide whether the Name column sorts (the mockup shows
       a sort arrow; A1 keeps the order files were added in, which is the queue order).
 - [ ] Measure Slint's renderers on a real Windows PC (start time, text sharpness):
