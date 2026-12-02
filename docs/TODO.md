@@ -23,9 +23,16 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [x] Step B1 (2026-12-02, approved): Settings, When done countdown, Show log,
       Destination already exists and the no-MKV drag ("Can't add these files") drawn as
       mockup frames 7 to 11. B3 builds them exactly as drawn.
-- [ ] Step B2: draw the About window
-      (A1 has a plain one), and decide whether the Name column sorts (the mockup shows
-      a sort arrow; A1 keeps the order files were added in, which is the queue order).
+- [x] Step B2 (2026-12-02): file list columns and statuses, the Audio tracks pane
+      (Add FLAC / Add TrueHD, Remove, Default, Track name, Destination + Browse…), files
+      read in the background by the engine; pictures of mockup screens 1 to 4 from CI
+      (artifact `app-screens`); `docs/research/app-b2-editor.md`.
+- [ ] About window: draw it in the mockup first (no invented screens; A1 has a plain
+      one). Decide whether the Name column sorts (the mockup shows a sort arrow; the app
+      keeps the order files were added in, which is the queue order).
+- [ ] Step B3: trim spaces at the ends of the Destination before Start (the box keeps
+      what was typed, `editor.rs`); show the programs' output for "Couldn't read the
+      file" in Show log; Start, the queue statuses and progress.
 - [ ] Measure Slint's renderers on a real Windows PC (start time, text sharpness):
       the app uses Skia untested (CI's runner has no screen, so it can't tell;
       `docs/research/app-a1-skeleton.md` §5). Only from a zip Chris runs himself

@@ -4,6 +4,11 @@
 //! run once per renderer with `SLINT_BACKEND=winit-skia`, `winit-femtovg` or
 //! `winit-software`, and by CI to show that the program starts and draws.
 //! Writes `out.png` and `out.json` with the timings.
+//!
+//! Step B2 adds `--screen single|setup` (the mockup's sample files, see
+//! `demo.rs`) and `--add-tracks` (once the files are read, add every new
+//! track the first audio track offers), so CI can draw each screen of the
+//! mockup in both themes.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -14,7 +19,8 @@ use slint::ComponentHandle;
 
 use crate::AppWindow;
 
-pub fn arm(app: &AppWindow, started: Instant, out: PathBuf, renderer: String) {
+/// `ready` says when the window shows what it should (every file read).
+pub fn arm(app: &AppWindow, started: Instant, out: PathBuf, renderer: String, ready: Box<dyn Fn() -> bool>) {
     let first_frame: Rc<Cell<Option<Duration>>> = Rc::new(Cell::new(None));
     let ff = first_frame.clone();
     let notifier = app.window().set_rendering_notifier(move |state, _| {
@@ -37,6 +43,9 @@ pub fn arm(app: &AppWindow, started: Instant, out: PathBuf, renderer: String) {
             return;
         }
         if waited < frame.unwrap_or_default() + Duration::from_millis(500) {
+            return;
+        }
+        if !ready() && waited < Duration::from_secs(60) {
             return;
         }
         t.stop();

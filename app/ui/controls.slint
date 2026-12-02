@@ -149,3 +149,116 @@ export component ToolbarSeparator inherits Rectangle {
         background: Theme.line;
     }
 }
+
+// A small bordered button of the track table ("Add FLAC", "Add TrueHD") and
+// of the Destination row ("Browse…"). When it can't be used, the tooltip
+// says why.
+export component SmallButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    in property <length> font-size: Theme.small;
+    callback clicked;
+
+    height: 26px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.enabled ? Theme.ctrl-border : Theme.line;
+    background: !root.enabled ? transparent : touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.hover : Theme.ctrl;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.tip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            font-size: root.font-size;
+            color: root.enabled ? Theme.text : Theme.disabled;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    Tooltip {
+        text: @markdown("\{root.tip}");
+    }
+}
+
+// The borderless Remove of a new track's row.
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <string> accessible-name;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 26px;
+    border-radius: 4px;
+    background: !root.enabled ? transparent : touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.subtle-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            font-size: Theme.small;
+            color: root.enabled ? Theme.text2 : Theme.disabled;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The Default column's radio button, drawn as Windows draws one.
+export component Radio inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> accessible-name;
+    callback selected;
+
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    border-width: root.checked ? 0 : 1px;
+    border-color: root.enabled ? (touch.has-hover ? Theme.text2 : Theme.text3) : Theme.disabled;
+    background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled) : touch.has-hover ? Theme.hover : Theme.ctrl;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.accessible-name;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.selected(); } }
+
+    if root.checked: Rectangle {
+        width: touch.has-hover && root.enabled ? 8px : 6px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.accent-text;
+    }
+
+    touch := TouchArea {
+        // A bigger target than the dot, as the mockup's cell.
+        x: -8px;
+        y: -10px;
+        width: parent.width + 16px;
+        height: parent.height + 20px;
+        enabled: root.enabled;
+        clicked => { root.selected(); }
+    }
+}

@@ -206,6 +206,14 @@ pub(crate) fn ffprobe_json(tools: &Tools, path: &Path, cancel: &CancelToken) -> 
     serde_json::from_slice(&out).map_err(|e| Error::Probe(format!("{what}: {e}")))
 }
 
+/// Whether an ffprobe stream is a Matroska track. FFmpeg also lists each
+/// attachment as a stream, and an image attachment (the cover art of many
+/// rips) as a video stream with the `attached_pic` disposition; mkvmerge
+/// lists neither as a track.
+pub(crate) fn is_track(stream: &Value) -> bool {
+    stream["codec_type"].as_str() != Some("attachment") && stream["disposition"]["attached_pic"].as_i64() != Some(1)
+}
+
 fn s(v: &Value) -> Option<String> {
     v.as_str().map(str::to_string)
 }
@@ -226,10 +234,8 @@ fn parse(path: &Path, file_size: u64, mkv: &Value, ff: &Value) -> Result<MediaIn
     if container["type"].as_str() != Some("Matroska") {
         return Err(Error::NotMatroska(path.to_path_buf()));
     }
-    let streams: Vec<&Value> = ff["streams"]
-        .as_array()
-        .map(|a| a.iter().filter(|s| s["codec_type"].as_str() != Some("attachment")).collect())
-        .unwrap_or_default();
+    let streams: Vec<&Value> =
+        ff["streams"].as_array().map(|a| a.iter().filter(|s| is_track(s)).collect()).unwrap_or_default();
     let mkv_tracks = mkv["tracks"].as_array().cloned().unwrap_or_default();
     if streams.len() != mkv_tracks.len() {
         return Err(Error::Probe(format!(

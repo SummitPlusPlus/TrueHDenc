@@ -36,6 +36,9 @@ sets three outputs the other jobs check:
 
 The two "App engine" jobs run for `app` or `tools`: they test the engine with
 the FFmpeg and mkvmerge the app ships.
+"App (Windows)" waits for the Windows tools (job "Tools for Windows") since
+step B2: it draws the mockup's screens with them (artifact `app-screens`) and
+puts them in the app's zip.
 
 On a push, a tag or "Run workflow" all three are `true`.
 

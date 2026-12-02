@@ -7,12 +7,37 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
+use crate::editor::{Probe, Setup};
+
 /// One MKV file in the list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub path: PathBuf,
     pub size: u64,
     pub selected: bool,
+    /// What the engine read from the file, and its setup.
+    pub probe: Probe,
+}
+
+impl Entry {
+    pub fn new(path: PathBuf, size: u64) -> Entry {
+        Entry { path, size, selected: false, probe: Probe::Reading }
+    }
+
+    /// The setup, once the file has been read.
+    pub fn setup(&self) -> Option<&Setup> {
+        match &self.probe {
+            Probe::Ready(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn setup_mut(&mut self) -> Option<&mut Setup> {
+        match &mut self.probe {
+            Probe::Ready(s) => Some(s),
+            _ => None,
+        }
+    }
 }
 
 /// True for a path whose extension is `.mkv` in any case.
@@ -98,19 +123,48 @@ impl FileList {
         &self.entries
     }
 
-    /// Adds the MKV files the paths stand for; returns how many were new.
-    pub fn add(&mut self, paths: &[PathBuf]) -> usize {
-        let mut added = 0;
+    /// Adds the MKV files the paths stand for; returns the new ones, which
+    /// still have to be read. If no file was selected, the first new one is.
+    pub fn add(&mut self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let first = self.entries.len();
+        let mut added = Vec::new();
         for path in expand(paths) {
             let key = same_file_key(&path);
             if self.entries.iter().any(|e| same_file_key(&e.path) == key) {
                 continue;
             }
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            self.entries.push(Entry { path, size, selected: false });
-            added += 1;
+            self.entries.push(Entry::new(path.clone(), size));
+            added.push(path);
+        }
+        if !added.is_empty() && self.selected_count() == 0 {
+            self.press(first, false, false);
         }
         added
+    }
+
+    /// Adds an entry as it is (the startup check's sample files).
+    pub fn push(&mut self, entry: Entry) {
+        self.entries.push(entry);
+    }
+
+    /// The entry for `path`, if it is still in the list.
+    pub fn find_mut(&mut self, path: &Path) -> Option<&mut Entry> {
+        self.entries.iter_mut().find(|e| e.path == path)
+    }
+
+    /// The file the Audio tracks pane shows: the selected one, when exactly
+    /// one is selected.
+    pub fn current(&self) -> Option<usize> {
+        let mut selected = self.entries.iter().enumerate().filter(|(_, e)| e.selected);
+        match (selected.next(), selected.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
+    }
+
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Entry> {
+        self.entries.get_mut(index)
     }
 
     pub fn selected_count(&self) -> usize {
@@ -216,17 +270,19 @@ mod tests {
         touch(&dir.join("c.txt"), 1);
 
         let mut list = FileList::default();
-        assert_eq!(list.add(&[b.clone(), a.clone(), dir.join("c.txt"), dir.join("missing.mkv")]), 2);
+        assert_eq!(list.add(&[b.clone(), a.clone(), dir.join("c.txt"), dir.join("missing.mkv")]).len(), 2);
         // The same files again, once on their own and once through their folder.
-        assert_eq!(list.add(std::slice::from_ref(&a)), 0);
-        assert_eq!(list.add(std::slice::from_ref(&dir)), 0);
+        assert_eq!(list.add(std::slice::from_ref(&a)).len(), 0);
+        assert_eq!(list.add(std::slice::from_ref(&dir)).len(), 0);
         if cfg!(windows) {
             let upper = PathBuf::from(a.to_string_lossy().to_uppercase());
-            assert_eq!(list.add(&[upper]), 0);
+            assert_eq!(list.add(&[upper]).len(), 0);
         }
         let names: Vec<String> = list.entries().iter().map(|e| file_name(&e.path)).collect();
         assert_eq!(names, ["b.mkv", "a.mkv"]);
         assert_eq!(list.entries()[0].size, 2048);
+        // The first file added to a list with no selection is selected.
+        assert_eq!(list.current(), Some(0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -239,16 +295,13 @@ mod tests {
         touch(&file, 3);
         assert!(file.as_os_str().len() > 260);
         let mut list = FileList::default();
-        assert_eq!(list.add(std::slice::from_ref(&deep)), 1);
+        assert_eq!(list.add(std::slice::from_ref(&deep)).len(), 1);
         assert_eq!(list.entries()[0].path, file);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn list_of(n: usize) -> FileList {
-        FileList {
-            entries: (0..n).map(|i| Entry { path: format!("{i}.mkv").into(), size: 0, selected: false }).collect(),
-            anchor: None,
-        }
+        FileList { entries: (0..n).map(|i| Entry::new(format!("{i}.mkv").into(), 0)).collect(), anchor: None }
     }
 
     fn selected(list: &FileList) -> Vec<usize> {
