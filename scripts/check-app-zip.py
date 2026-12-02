@@ -4,13 +4,15 @@
   check-app-zip.py FOLDER [--system32 DIR]
 
 1. Every file the readme and the licences promise is there.
-2. Every .exe imports only DLLs that come with Windows itself. A DLL that a
-   clean Windows doesn't have (the Visual C++ runtime VCRUNTIME140.dll and
-   MSVCP140.dll above all) would stop the program from starting with "The code
-   execution cannot proceed because VCRUNTIME140.dll was not found". GitHub's
-   Windows runners have the Visual C++ runtime installed, so starting the
-   program there can't show this; reading the imports does. Normal and
-   delay-loaded imports are both read.
+2. Every .exe and .dll imports only DLLs that come with Windows itself or
+   that sit next to it in the folder. A DLL that a clean Windows doesn't have
+   (the Visual C++ runtime VCRUNTIME140.dll and MSVCP140.dll above all) would
+   stop the program from starting with "The code execution cannot proceed
+   because VCRUNTIME140.dll was not found". GitHub's Windows runners have the
+   Visual C++ runtime installed, so starting the program there can't show
+   this; reading the imports does. Normal and delay-loaded imports are both
+   read. The app carries its own copy of the Visual C++ runtime next to the
+   exe (app-local deployment, docs/research/app-c1-release.md).
    With --system32 (on Windows), each DLL must also exist there.
 
 Pure Python, no packages: reads the PE import tables itself.
@@ -24,6 +26,9 @@ import sys
 
 REQUIRED = [
     "DTS2TrueHD.exe",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
     "README.txt",
     "LICENSE.txt",
     "NOTICE.txt",
@@ -116,13 +121,17 @@ def main():
         p = a.folder / f
         if not p.is_file() or p.stat().st_size == 0:
             problems.append(f"{f} is missing or empty")
-    for exe in sorted(a.folder.rglob("*.exe")):
+    bins = sorted(p for p in a.folder.rglob("*") if p.suffix.lower() in (".exe", ".dll"))
+    for exe in bins:
         rel = exe.relative_to(a.folder).as_posix()
         names = imports(exe)
+        beside = {p.name.lower() for p in exe.parent.iterdir()}
         print(f"{rel}: {', '.join(names)}")
         for n in names:
             dll = n.split(" ")[0]
             stem = dll.lower().removesuffix(".dll")
+            if dll.lower() in beside:
+                continue  # shipped next to it
             if NOT_WINDOWS.match(stem):
                 problems.append(f"{rel} needs {dll}, which Windows doesn't have (Visual C++ or GCC runtime)")
             elif not (stem in WINDOWS_DLLS or API_SET.match(stem)):

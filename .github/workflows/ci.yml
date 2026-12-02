@@ -263,11 +263,6 @@ jobs:
     if: needs.rust-linux.outputs.app == 'true'
     runs-on: windows-latest
     timeout-minutes: 50
-    env:
-      # The C runtime linked into the exe (app step C1): without it the app
-      # needs VCRUNTIME140.dll and MSVCP140.dll, which a clean Windows doesn't
-      # have. Skia comes as rust-skia's prebuilt static-runtime build.
-      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -275,7 +270,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: app-crt-static
+          key: app
       - name: Clippy
         run: cargo clippy -p dts2truehd --all-targets -- -D warnings
       - name: Tests
@@ -398,6 +393,19 @@ jobs:
           Copy-Item target/release/DTS2TrueHD.exe "out/$name/"
           Copy-Item out/tools/* "out/$name/tools/"
           Copy-Item out/THIRD-PARTY-NOTICES.txt "out/$name/"
+          # The Visual C++ runtime next to the exe (app-local deployment, which
+          # Microsoft supports): the exe needs VCRUNTIME140.dll and MSVCP140.dll
+          # (Skia is C++), which a clean Windows doesn't have. Linking it in
+          # (+crt-static) would need a Skia build rust-skia doesn't publish
+          # (docs/research/app-c1-release.md).
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object Name -match '^\d+\.\d+\.\d+$' |
+            Sort-Object { [version]$_.Name } | Select-Object -Last 1 |
+            ForEach-Object { Get-ChildItem "$($_.FullName)\x64" -Directory -Filter "Microsoft.VC*.CRT" } | Select-Object -First 1
+          if (-not $crt) { throw "No Visual C++ runtime in $vs\VC\Redist\MSVC" }
+          "Visual C++ runtime from $($crt.FullName)"
+          foreach ($dll in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") { Copy-Item "$($crt.FullName)\$dll" "out/$name/" }
+          "VCRUNTIME=$((Get-Item "out/$name/vcruntime140.dll").VersionInfo.FileVersion)" | Out-File -Append $env:GITHUB_ENV
           (Get-Content app/README-windows.txt).Replace("{version}", $version) -join "`r`n" | Set-Content -NoNewline "out/$name/README.txt"
           (Get-Content encoder/LICENSE) -join "`r`n" | Set-Content -NoNewline "out/$name/LICENSE.txt"
           (Get-Content app/NOTICE.txt) -join "`r`n" | Set-Content -NoNewline "out/$name/NOTICE.txt"

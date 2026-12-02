@@ -22,6 +22,11 @@ tools\README-mkvmerge.txt). Their source code is published with each release
 of DTS2TrueHD on GitHub ("tool sources" zip) and at the places named in those
 files.
 
+vcruntime140.dll, vcruntime140_1.dll and msvcp140.dll are Microsoft's Visual
+C++ runtime, unmodified, redistributed with the program as Visual Studio's
+licence allows (the "Distributable Code" of Visual Studio). They are here so
+the app starts on a Windows without the Visual C++ Redistributable installed.
+
 Dolby, Dolby TrueHD, Dolby Atmos and Dolby Digital Plus are trademarks of
 Dolby Laboratories. DTS, DTS-HD and DTS:X are trademarks of DTS, Inc. Sonos
 and Arc are trademarks of Sonos, Inc. Plex is a trademark of Plex, Inc. This
