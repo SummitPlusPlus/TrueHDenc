@@ -99,8 +99,10 @@ The project's open work. Tick an item off in the same PR that finishes it.
       `docs/research/arc-test-3/RESULT-SHEET.md`. It replaces the early check after step 4.
       Then step 9 evaluates it: 7.1 to ✅ in `docs/CONVERSIONS.md`, or one difference per
       clip as in test 2.
-- [x] Publish the first Windows release: tag `thdenc-v0.1.0` after Arc test 3 passed
-      (CI attaches the zip).
+- [ ] Publish the first Windows release: tag `thdenc-v0.1.0` after Arc test 3 passed
+      (CI attaches the zip). Approved by Chris 2026-12-01, not pushed yet: cloud sessions
+      can't create tags. Tag current `main`, never `476f052` (pre-rewrite, holds the disc
+      clips). See `docs/research/cloud-tag-push.md`.
 - [ ] Next Arc kits: don't use the three DD+ Atmos JOC16 1280k excerpts as listening
       material: as FFmpeg decodes them they are front-left calibration noise
       (`docs/research/step8-windows-and-arc-kit.md` §4).
