@@ -150,6 +150,7 @@ export component SettingsWindow inherits Window {
                 VerticalLayout {
                     spacing: 2px;
                     alignment: center;
+                    horizontal-stretch: 1;
                     Heading { text: "Logs"; }
                     Text {
                         text: "Saved in the logs folder next to DTS2TrueHD.exe.";
@@ -263,9 +264,12 @@ export component LogWindow inherits Window {
                 y: 1px;
                 width: parent.width - 2px;
                 height: parent.height - 2px;
-                for line in root.lines: VerticalLayout {
+                for line[i] in root.lines: VerticalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
+                    // The box's own margin at the top and bottom.
+                    padding-top: i == 0 ? 10px : 0px;
+                    padding-bottom: i == root.lines.length - 1 ? 10px : 0px;
                     Text {
                         text: line.text;
                         font-family: "Consolas";

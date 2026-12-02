@@ -242,6 +242,24 @@ fn main() -> Result<(), slint::PlatformError> {
             st.borrow().queue.active.is_none()
         };
         let over = args.dialog.as_deref().and_then(|d| open_demo_dialog(&app, &state, d));
+        // Each window has its own palette: draw the dialog in the asked theme too.
+        {
+            let scheme = app.global::<Palette>().get_color_scheme();
+            let d = &state.borrow().dialogs;
+            let set = |p: Palette| p.set_color_scheme(scheme);
+            if let Some(w) = &d.settings {
+                set(w.global::<Palette>());
+            }
+            if let Some((w, _)) = &d.countdown {
+                set(w.global::<Palette>());
+            }
+            if let Some(w) = &d.log {
+                set(w.global::<Palette>());
+            }
+            if let Some(w) = &d.exists {
+                set(w.global::<Palette>());
+            }
+        }
         let wait = Duration::from_secs(if args.start { 900 } else { 60 });
         startup_check::arm(&app, started, out, renderer, Box::new(ready), over, wait);
     }
