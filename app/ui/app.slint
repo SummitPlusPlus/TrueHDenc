@@ -1,20 +1,31 @@
 // The main window, built to the approved mockup
 // (https://claude.ai/artifact/Ha4uhBH2R5dCT14fQNoCQW): Windows title bar,
 // toolbar, file list as an Explorer details table, status bar.
-// Step A1 (docs/APP-PLAN.md) fills in the window, the file list and drag and
-// drop; the audio tracks pane, Start and the queue come with steps B2 and B3.
+// Step A1 (docs/APP-PLAN.md) filled in the window, the file list and drag and
+// drop; step B2 the file list's columns and the Audio tracks pane
+// (tracks.slint); Start and the queue come with step B3.
 
 import { ListView, AboutSlint, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons, ToolbarButton, StartButton, ToolbarSeparator, PlainButton } from "controls.slint";
+import { TracksPane, TrackRow } from "tracks.slint";
 
 // Exported so the startup check can draw either theme.
-export { Palette }
+export { Palette, TrackRow }
 
 export struct FileRow {
     name: string,
     path: string,
     size: string,
+    duration: string,
+    // "DTS-HD MA 7.1, English"
+    audio: string,
+    // "FLAC 7.1, TrueHD 7.1"
+    new-tracks: string,
+    status: string,
+    detail: string,
+    // 0: normal, 1: quiet (No changes, Skipped, Queued), 2: a problem (Failed)
+    status-kind: int,
     selected: bool,
 }
 
@@ -117,12 +128,25 @@ export component AppWindow inherits Window {
     out property <bool> any-selected: root.selected-count > 0;
     in property <int> selected-count;
 
+    // The Audio tracks pane, shown for the selected file once it has been read.
+    in property <bool> editor-visible;
+    in property <string> editor-path;
+    in property <[TrackRow]> tracks;
+    in property <string> copied;
+    in property <string> destination;
+
     callback add-files();
     callback add-folder();
     callback remove-selected();
     callback select-all();
     callback row-pressed(int, bool, bool); // index, Ctrl, Shift
     callback show-about();
+    callback add-track(int, int); // source track, 0 = FLAC / 1 = TrueHD
+    callback remove-track(int);
+    callback set-default(int); // row of the track table
+    callback rename-track(int, string);
+    callback destination-edited(string);
+    callback browse-destination();
 
     title: "DTS2TrueHD";
     icon: @image-url("icons/app-32.png");
@@ -212,9 +236,15 @@ export component AppWindow inherits Window {
                 Rectangle { y: 0; height: 1px; background: Theme.line; }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
 
+                VerticalLayout {
+                y: 1px;
+                height: parent.height - 2px;
+
                 file-list := Rectangle {
-                    y: 1px;
-                    height: parent.height - 2px;
+                    // As in the mockup: 300 px of file list over the Audio
+                    // tracks pane, less in a small window.
+                    height: root.editor-visible ? min(300px, parent.height * 0.45) : parent.height;
+                    vertical-stretch: root.editor-visible ? 0 : 1;
 
                     header-cols := Columns { total: file-list.width; }
                     row-cols := Columns { total: file-list.width - 8px; }
@@ -277,19 +307,42 @@ export component AppWindow inherits Window {
                                     }
                                     Rectangle {
                                         width: row-cols.duration;
+                                        Cell { x: 10px; width: parent.width - 20px; text: file.duration; }
                                     }
                                     Rectangle {
                                         width: row-cols.size;
+                                        Cell { x: 10px; width: parent.width - 20px; text: file.size; }
+                                    }
+                                    Rectangle {
+                                        width: row-cols.audio;
+                                        Cell { x: 10px; width: parent.width - 20px; text: file.audio; }
+                                    }
+                                    Rectangle {
+                                        width: row-cols.new-tracks;
+                                        Cell { x: 10px; width: parent.width - 20px; text: file.new-tracks; }
+                                    }
+                                    Rectangle {
+                                        width: row-cols.status;
                                         Cell {
                                             x: 10px;
                                             width: parent.width - 20px;
-                                            text: file.size;
+                                            text: file.status;
+                                            color: file.status-kind == 2 ? Theme.err : file.status-kind == 1 ? Theme.text2 : Theme.text;
+                                            font-weight: file.status-kind == 2 ? 600 : 400;
                                         }
                                     }
-                                    Rectangle { width: row-cols.audio; }
-                                    Rectangle { width: row-cols.new-tracks; }
-                                    Rectangle { width: row-cols.status; }
-                                    Rectangle { width: row-cols.details; }
+                                    Rectangle {
+                                        width: row-cols.details;
+                                        Cell {
+                                            x: 10px;
+                                            width: parent.width - 20px;
+                                            text: file.detail;
+                                            color: file.status-kind == 2 ? Theme.err : Theme.text2;
+                                        }
+                                        Tooltip {
+                                            text: @markdown("\{file.detail}");
+                                        }
+                                    }
                                     Rectangle { width: row-cols.progress; }
                                 }
 
@@ -335,6 +388,26 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                }
+
+                if root.editor-visible: Rectangle {
+                    vertical-stretch: 1;
+                    Rectangle { y: 0; height: 1px; background: Theme.line-strong; }
+                    TracksPane {
+                        y: 1px;
+                        height: parent.height - 1px;
+                        path: root.editor-path;
+                        tracks: root.tracks;
+                        copied: root.copied;
+                        destination: root.destination;
+                        add-track(source, target) => { root.add-track(source, target); }
+                        remove-track(i) => { root.remove-track(i); }
+                        set-default(row) => { root.set-default(row); }
+                        rename-track(i, name) => { root.rename-track(i, name); }
+                        destination-edited(text) => { root.destination-edited(text); }
+                        browse => { root.browse-destination(); }
+                    }
+                }
                 }
             }
 

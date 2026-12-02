@@ -1,0 +1,300 @@
+// The Audio tracks pane of the approved mockup
+// (https://claude.ai/artifact/Ha4uhBH2R5dCT14fQNoCQW, screens 3 and 4): the
+// selected file's audio tracks, each followed by the new tracks made from it,
+// Add FLAC / Add TrueHD / Remove, the Default radio buttons, editable track
+// names, and the Destination with Browse… at the bottom. Step B2 of
+// docs/APP-PLAN.md.
+
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { SmallButton, TextButton, Radio } from "controls.slint";
+
+export struct TrackRow {
+    // A new track (indented, editable name, Remove) or a source track.
+    is-new: bool,
+    // Source track: its mkvmerge ID. New track: its index among the new tracks.
+    key: int,
+    number: string,
+    codec: string,
+    format: string,
+    language: string,
+    name: string,
+    is-default: bool,
+    flac-enabled: bool,
+    flac-tip: string,
+    truehd-enabled: bool,
+    truehd-tip: string,
+}
+
+// Widths of the track table's columns, from the mockup's grid:
+// 76px 40px 170px 130px 100px minmax(0, 1fr) 230px.
+component TrackColumns {
+    in property <length> total;
+    out property <length> default: 76px;
+    out property <length> number: 40px;
+    out property <length> codec: 170px;
+    out property <length> format: 130px;
+    out property <length> language: 100px;
+    out property <length> buttons: 230px;
+    out property <length> name: max(0px, root.total - 746px);
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> text;
+    in property <length> left-padding: 10px;
+    in property <bool> last;
+    in property <string> tip;
+    Text {
+        x: root.left-padding;
+        width: root.width - root.left-padding - 10px;
+        text: root.text;
+        font-size: Theme.small;
+        color: Theme.text2;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.last: Rectangle {
+        x: root.width - 1px;
+        width: 1px;
+        background: Theme.line;
+    }
+    Tooltip {
+        text: @markdown("\{root.tip}");
+    }
+}
+
+component Cell inherits Text {
+    font-size: Theme.body;
+    color: Theme.text2;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// A text box that shows `value` and reports what the user types. Typing
+// breaks a plain binding to the box's text, so a new value is copied in
+// whenever it changes.
+export component TextBox inherits LineEdit {
+    in property <string> value;
+    in property <string> name;
+    height: 28px;
+    font-size: Theme.body;
+    accessible-label: root.name;
+    init => { self.text = root.value; }
+    changed value => { self.text = root.value; }
+}
+
+export component TracksPane inherits Rectangle {
+    // Full path of the file, next to the pane's heading.
+    in property <string> path;
+    in property <[TrackRow]> tracks;
+    // "Video, subtitles, chapters and attachments are copied over unchanged."
+    in property <string> copied;
+    in property <string> destination;
+    // While the file is being converted nothing can be changed (step B3).
+    in property <bool> locked;
+
+    // target: 0 = FLAC, 1 = TrueHD
+    callback add-track(int /* source id */, int /* target */);
+    callback remove-track(int /* new-track index */);
+    callback set-default(int /* row */);
+    callback rename-track(int /* new-track index */, string);
+    callback destination-edited(string);
+    callback browse();
+
+    cols := TrackColumns { total: root.width; }
+
+    VerticalLayout {
+        // Heading: "Audio tracks" and the file's path.
+        Rectangle {
+            height: 40px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 12px;
+                spacing: 10px;
+                Text {
+                    text: "Audio tracks";
+                    font-size: Theme.body;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                }
+                Text {
+                    text: root.path;
+                    font-size: Theme.body;
+                    color: Theme.text2;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+
+        // Column headers
+        Rectangle {
+            height: 28px;
+            Rectangle { y: 0; height: 1px; background: Theme.line; }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                HeaderCell {
+                    width: cols.default;
+                    text: "Default";
+                    left-padding: 16px;
+                    tip: "Players use this track unless you pick another one. New tracks aren't set as default automatically.";
+                }
+                HeaderCell { width: cols.number; text: "#"; }
+                HeaderCell { width: cols.codec; text: "Codec"; }
+                HeaderCell { width: cols.format; text: "Format"; }
+                HeaderCell { width: cols.language; text: "Language"; }
+                HeaderCell { width: cols.name; text: "Track name"; }
+                HeaderCell { width: cols.buttons; last: true; }
+            }
+        }
+
+        ListView {
+            vertical-stretch: 1;
+            opacity: root.locked ? 0.55 : 1;
+            for row[index] in root.tracks: Rectangle {
+                height: 36px;
+                HorizontalLayout {
+                    Rectangle {
+                        width: cols.default;
+                        Radio {
+                            x: 30px;
+                            checked: row.is-default;
+                            enabled: !root.locked;
+                            accessible-name: "Make " + (row.name != "" ? row.name : row.codec) + " the default track";
+                            selected => { root.set-default(index); }
+                        }
+                    }
+                    Rectangle {
+                        width: cols.number;
+                        Cell { x: 10px; width: parent.width - 20px; text: row.number; }
+                    }
+                    Rectangle {
+                        width: cols.codec;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 6px;
+                            if row.is-new: Path {
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 14;
+                                viewbox-height: 14;
+                                commands: "M3.5 0v8.5h9";
+                                stroke: Theme.text3;
+                                stroke-width: 1px;
+                                fill: transparent;
+                            }
+                            Cell { text: row.codec; color: Theme.text; }
+                        }
+                    }
+                    Rectangle {
+                        width: cols.format;
+                        Cell { x: 10px; width: parent.width - 20px; text: row.format; }
+                    }
+                    Rectangle {
+                        width: cols.language;
+                        Cell { x: 10px; width: parent.width - 20px; text: row.language; }
+                        // "Spanish (es-419)" can be wider than the column.
+                        Tooltip { text: @markdown("\{row.language}"); }
+                    }
+                    Rectangle {
+                        width: cols.name;
+                        if row.is-new: TextBox {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            y: (parent.height - self.height) / 2;
+                            value: row.name;
+                            name: "Track name of the new " + row.codec + " track";
+                            enabled: !root.locked;
+                            edited(text) => { root.rename-track(row.key, text); }
+                        }
+                        if !row.is-new: Cell {
+                            x: 19px;
+                            width: parent.width - 29px;
+                            text: row.name;
+                            color: Theme.text;
+                        }
+                    }
+                    Rectangle {
+                        width: cols.buttons;
+                        HorizontalLayout {
+                            alignment: end;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            if !row.is-new: SmallButton {
+                                y: 5px;
+                                text: "Add FLAC";
+                                enabled: row.flac-enabled && !root.locked;
+                                tip: row.flac-tip;
+                                clicked => { root.add-track(row.key, 0); }
+                            }
+                            if !row.is-new: SmallButton {
+                                y: 5px;
+                                text: "Add TrueHD";
+                                enabled: row.truehd-enabled && !root.locked;
+                                tip: row.truehd-tip;
+                                clicked => { root.add-track(row.key, 1); }
+                            }
+                            if row.is-new: TextButton {
+                                y: 5px;
+                                text: "Remove";
+                                accessible-name: "Remove the new " + row.codec + " track";
+                                enabled: !root.locked;
+                                clicked => { root.remove-track(row.key); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // What else is copied, and where the new file goes.
+        Rectangle {
+            Rectangle { y: 0; height: 1px; background: Theme.line; }
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                if root.copied != "": Text {
+                    text: root.copied;
+                    font-size: Theme.small;
+                    color: Theme.text2;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Destination:";
+                        font-size: Theme.small;
+                        color: Theme.text2;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    TextBox {
+                        horizontal-stretch: 1;
+                        value: root.destination;
+                        name: "Destination";
+                        enabled: !root.locked;
+                        edited(text) => { root.destination-edited(text); }
+                    }
+                    SmallButton {
+                        height: 28px;
+                        horizontal-stretch: 0;
+                        text: "Browse…";
+                        font-size: Theme.body;
+                        enabled: !root.locked;
+                        clicked => { root.browse(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1118,13 +1118,13 @@ fn layout_desc(l: thdenc::Layout) -> String {
     NAMES.iter().filter(|(_, b)| m & b != 0).map(|(n, _)| *n).collect::<Vec<_>>().join("+")
 }
 
-/// The DURATION statistics tag of every non-attachment stream, in seconds.
+/// The DURATION statistics tag of every track (not attachments or cover art), in seconds.
 fn stat_durations(ff: &Value) -> Vec<Option<f64>> {
     ff["streams"]
         .as_array()
         .map(|v| {
             v.iter()
-                .filter(|s| s["codec_type"].as_str() != Some("attachment"))
+                .filter(|s| crate::probe::is_track(s))
                 .map(|s| {
                     let tags = s["tags"].as_object()?;
                     let d = tags

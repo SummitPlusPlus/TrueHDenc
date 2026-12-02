@@ -349,6 +349,50 @@ fn everything_else_is_copied_unchanged() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A 16 × 16 grey JPEG, as small as FFmpeg writes one.
+const COVER_JPEG: &str = concat!(
+    "ffd8ffe000104a46494600010200000100010000fffe00104c61766336302e33312e31303200ffdb004300083e3e493e",
+    "49555555555555645d6468686864646464686868707070838383707070686870707c7c83838f938f8787838793939b9b",
+    "9bbabab2b2d9d9e0ffffffffc4004a000100000000000000000000000000000000010100000000000000000000000000",
+    "000000100100000000000000000000000000000000110100000000000000000000000000000000ffc000110800100010",
+    "03012200021100031100ffda000c03010002110311003f00000fffd9",
+);
+
+/// Cover art, as many rips carry it: FFmpeg lists an image attachment as a
+/// video stream, mkvmerge not as a track. The file must still be read, and
+/// the cover must come through as an attachment (step B2 found this with
+/// the film-like test file of step A2).
+#[test]
+fn cover_art_attachment() {
+    let Some(t) = tools() else { return };
+    let dir = workdir("cover");
+    let cover = dir.join("cover.jpg");
+    let bytes: Vec<u8> =
+        (0..COVER_JPEG.len()).step_by(2).map(|i| u8::from_str_radix(&COVER_JPEG[i..i + 2], 16).unwrap()).collect();
+    fs::write(&cover, bytes).unwrap();
+    let src = dir.join("with cover.mkv");
+    check(
+        &t,
+        Command::new(&t.mkvmerge)
+            .arg("-q")
+            .arg("-o")
+            .arg(&src)
+            .args(["--attachment-mime-type", "image/jpeg", "--attach-file"])
+            .arg(&cover)
+            .arg(fixture()),
+    );
+    let info = probe(&t, &src).unwrap();
+    assert_eq!(info.attachments, 2);
+    let dts = info.audio_tracks().find(|a| a.codec.contains("DTS")).unwrap().id;
+    let mut plan = Plan::new(&info);
+    plan.add(&info, dts, Target::Flac).unwrap();
+    let options = Options { check_copies: true, ..Options::default() };
+    let report = convert(&t, &info, &plan, &options).unwrap();
+    let out = probe(&t, &report.destination).unwrap();
+    assert_eq!((out.tracks.len(), out.attachments), (info.tracks.len() + 1, 2));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn default_flags_as_chosen() {
     let Some(t) = tools() else { return };

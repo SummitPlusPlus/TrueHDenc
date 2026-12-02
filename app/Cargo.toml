@@ -14,6 +14,9 @@ name = "DTS2TrueHD"
 path = "src/main.rs"
 
 [dependencies]
+app-core = { path = "../app-core" }
+# English names of ISO 639 language codes for the Language column.
+isolang = "2.4"
 # Pinned: the drop hook below is Slint's unstable winit 0.30 interface, which
 # may change in any release, so updates are a deliberate step.
 slint = { version = "=1.19.1", default-features = false, features = [
