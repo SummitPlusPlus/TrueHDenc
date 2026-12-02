@@ -3,7 +3,13 @@
 # for Windows x64, pinned to one version and checked against its SHA-256.
 #
 # Usage: scripts/fetch-mkvmerge-windows.sh OUT-DIR
+#        scripts/fetch-mkvmerge-windows.sh --source OUT-DIR
 # Needs: curl, 7z (p7zip-full).
+#
+# --source fetches the source code of the same version instead
+# (mkvtoolnix-VERSION.tar.xz, pinned the same way). The app's release carries
+# it next to the zip (app step C1), so the GPL's source offer doesn't depend on
+# mkvtoolnix.download keeping old versions.
 #
 # The app writes its output files with mkvmerge (the engine, docs/APP-PLAN.md
 # step A3): FFmpeg's Matroska muxer loses BCP 47 language tags and chapter
@@ -19,6 +25,24 @@
 set -euo pipefail
 VERSION=102.0
 SHA256=cd63c42caee3d9e5b631e029657b3bd322beba77e150cecbfc9ae4923638b049
+SOURCE_SHA256=9f0a810f17c7df8adb9064a3a41d5784399be412d19704cf080745ad7d45da30
+
+if [ "${1:-}" = --source ]; then
+  OUT="${2:?usage: $0 --source OUT-DIR}"
+  SRC="mkvtoolnix-$VERSION.tar.xz"
+  mkdir -p "$OUT"
+  curl -fsSL --retry 4 --retry-delay 5 -o "$OUT/$SRC" "https://mkvtoolnix.download/sources/$SRC"
+  got=$(sha256sum "$OUT/$SRC" | cut -d' ' -f1)
+  if [ "$got" != "$SOURCE_SHA256" ]; then
+    rm -f "$OUT/$SRC"
+    echo "SHA-256 of $SRC: $got" >&2
+    [ -z "$SOURCE_SHA256" ] && echo "No SOURCE_SHA256 pinned in $0: pin the hash above (after checking it) and run again." >&2 \
+      || echo "expected $SOURCE_SHA256" >&2
+    exit 1
+  fi
+  ls -l "$OUT/$SRC"
+  exit 0
+fi
 
 OUT="${1:?usage: $0 OUT-DIR}"
 BASE=https://mkvtoolnix.download/windows/releases

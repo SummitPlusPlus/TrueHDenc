@@ -102,6 +102,9 @@ jobs:
               - "Cargo.lock"
               - "Cargo.toml"
               - "rust-toolchain*"
+              - "scripts/third-party-notices.py"
+              - "scripts/check-app-zip.py"
+              - "scripts/release.py"
               - ".github/workflows/ci.yml"
             tools:
               - "ffmpeg"
@@ -259,7 +262,7 @@ jobs:
     needs: [rust-linux, ffmpeg-windows]
     if: needs.rust-linux.outputs.app == 'true'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -374,16 +377,99 @@ jobs:
         with:
           name: app-screens
           path: out/screens
+      # Step C1: the release folder. Licences and notices for every part:
+      # LICENSE and NOTICE (our code, thdenc in it, Slint's attribution),
+      # THIRD-PARTY-NOTICES (every Rust crate in the exe, Skia and the C/C++
+      # libraries in it), the tools' licences and readmes (from their job).
+      - name: Third-party notices
+        run: python scripts/third-party-notices.py out/THIRD-PARTY-NOTICES.txt
       - name: Zip
         shell: pwsh
         run: |
           $sha = "${{ github.sha }}".Substring(0, 7)
           $name = "DTS2TrueHD-windows-x64-$sha"
+          $version = (python scripts/release.py info app | Select-String '^version=(.*)').Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force "out/$name/tools" | Out-Null
           Copy-Item target/release/DTS2TrueHD.exe "out/$name/"
           Copy-Item out/tools/* "out/$name/tools/"
-          (Get-Content app/README-windows.txt) -join "`r`n" | Set-Content -NoNewline "out/$name/README.txt"
+          Copy-Item out/THIRD-PARTY-NOTICES.txt "out/$name/"
+          # The Visual C++ runtime next to the exe (app-local deployment, which
+          # Microsoft supports): the exe needs VCRUNTIME140.dll and MSVCP140.dll
+          # (Skia is C++), which a clean Windows doesn't have. Linking it in
+          # (+crt-static) would need a Skia build rust-skia doesn't publish
+          # (docs/research/app-c1-release.md).
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object Name -match '^\d+\.\d+\.\d+$' |
+            Sort-Object { [version]$_.Name } | Select-Object -Last 1 |
+            ForEach-Object { Get-ChildItem "$($_.FullName)\x64" -Directory -Filter "Microsoft.VC*.CRT" } | Select-Object -First 1
+          if (-not $crt) { throw "No Visual C++ runtime in $vs\VC\Redist\MSVC" }
+          "Visual C++ runtime from $($crt.FullName)"
+          foreach ($dll in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") { Copy-Item "$($crt.FullName)\$dll" "out/$name/" }
+          "VCRUNTIME=$((Get-Item "out/$name/vcruntime140.dll").VersionInfo.FileVersion)" | Out-File -Append $env:GITHUB_ENV
+          (Get-Content app/README-windows.txt).Replace("{version}", $version) -join "`r`n" | Set-Content -NoNewline "out/$name/README.txt"
+          (Get-Content encoder/LICENSE) -join "`r`n" | Set-Content -NoNewline "out/$name/LICENSE.txt"
+          (Get-Content app/NOTICE.txt) -join "`r`n" | Set-Content -NoNewline "out/$name/NOTICE.txt"
           "ZIPNAME=$name" | Out-File -Append $env:GITHUB_ENV
+      # Every file there, and every exe needs only DLLs that come with Windows
+      # (the runner has the Visual C++ runtime, so starting the app here can't
+      # show that; the imports can).
+      - name: Nothing but Windows' own DLLs
+        run: python scripts/check-app-zip.py "out/${{ env.ZIPNAME }}" --system32 C:/Windows/System32
+      # The zip as someone gets it: unpacked to a folder of its own and run by a
+      # new standard (not administrator) Windows account, with a PATH of only
+      # Windows' folders and none of the build's settings. The app has to find
+      # its tools next to itself, convert the test film (TrueHD and FLAC, bit
+      # for bit), keep its settings and log in data\ next to the exe and leave
+      # the account's AppData alone.
+      - name: The zip on a clean Windows account
+        shell: pwsh
+        run: |
+          $root = "C:\CleanTest"
+          New-Item -ItemType Directory -Force "$root\films" | Out-Null
+          Copy-Item -Recurse "out/${{ env.ZIPNAME }}" "$root\app"
+          Copy-Item out/ffmpeg-check/test-film.mkv "$root\films\Test film.mkv"
+          $user = "dtsclean"
+          $pass = "Dc-" + [guid]::NewGuid().ToString("N").Substring(0, 20) + "!"
+          net user $user $pass /add /y | Out-Null
+          if ((net localgroup Administrators) -match "^$user$") { throw "$user is an administrator" }
+          icacls $root /grant "${user}:(OI)(CI)M" /T /Q | Out-Null
+          $cred = New-Object System.Management.Automation.PSCredential($user, (ConvertTo-SecureString $pass -AsPlainText -Force))
+          $env:PATH = "C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem"
+          Get-ChildItem Env: | Where-Object { $_.Name -match '^(DTS2TRUEHD_|SLINT_|RUST|CARGO)' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+          $p = Start-Process "$root\app\DTS2TrueHD.exe" -Credential $cred -LoadUserProfile -WorkingDirectory "$root\films" `
+            -ArgumentList "--startup-check", "`"$root\clean-account.png`"", "--theme", "light", "--add-tracks", "--start", "`"$root\films\Test film.mkv`"" -PassThru
+          if (-not $p.WaitForExit(900000)) { $p.Kill(); throw "The app didn't finish within 15 minutes" }
+          $png = "$root\clean-account.png"
+          if (Test-Path $png) { Copy-Item $png out/screens/ }
+          $new = "$root\films\Test film (DTS2TrueHD).mkv"
+          if (-not (Test-Path $new)) { throw "The app wrote no new file on the clean account" }
+          $log = Get-ChildItem "$root\app\data\logs\*.log" | Select-Object -Last 1
+          if (-not $log) { throw "No log in data\logs next to the exe" }
+          Copy-Item $log.FullName out/screens/clean-account.log
+          $text = Get-Content $log.FullName -Raw
+          if ($text -notmatch "bit for bit") { throw "The log doesn't show the bit-for-bit check:`n$text" }
+          $streams = & "$root\app\tools\ffprobe.exe" -v error -show_entries "stream=codec_name,channels" -of csv=p=0 "$new"
+          if (-not ($streams -match "^truehd")) { throw "No TrueHD track in the new file: $streams" }
+          if (-not ($streams -match "^flac")) { throw "No FLAC track in the new file: $streams" }
+          $sid = (New-Object System.Security.Principal.NTAccount($user)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+          $userHome = (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $sid).LocalPath
+          if (-not $userHome -or -not (Test-Path "$userHome\AppData")) { throw "No profile for ${user}: the app didn't run as the new account" }
+          $traces = Get-ChildItem "$userHome\AppData" -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'DTS2TrueHD|dts2truehd|slint' }
+          if ($traces) { throw "The app wrote to AppData: $($traces.FullName -join ', ')" }
+          $owner = (Get-Acl $new).Owner
+          "## The zip on a clean Windows account`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          "New standard account ``$user``, PATH of Windows' folders only. New file owned by ``$owner``:`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          $streams | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          (Get-ChildItem -Recurse "$root\app\data" | ForEach-Object { $_.FullName }) | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          if ($owner -notmatch $user) { throw "The new file belongs to $owner, not ${user}: the app didn't run as the new account" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-clean-account
+          path: |
+            out/screens/clean-account.*
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ZIPNAME }}
@@ -452,6 +538,36 @@ jobs:
         with:
           name: tools-windows-x64-${{ github.sha }}
           path: out/tools/*
+          retention-days: 30
+      # The source code of the tools as the app ships them (app step C1):
+      # FFmpeg at the pinned commit with our patches and build scripts, and
+      # MKVToolNix's source of the pinned version. release.yml publishes it
+      # next to the app's zip (LGPL 2.1 section 6, GPL 2 section 3).
+      - name: Source code of the tools
+        run: |
+          [ -e ffmpeg/configure ] || git submodule update --init --depth 1 ffmpeg
+          commit=$(git -C ffmpeg rev-parse HEAD)
+          mkdir -p out/sources/ffmpeg-build
+          git -C ffmpeg archive --format=tar --prefix="ffmpeg-$commit/" HEAD | xz -T0 -6 > "out/sources/ffmpeg-$commit.tar.xz"
+          cp -r patches scripts/build-ffmpeg-windows.sh scripts/ffmpeg-config.sh out/sources/ffmpeg-build/
+          scripts/fetch-mkvmerge-windows.sh --source out/sources
+          {
+            echo "Source code of the tools in DTS2TrueHD's tools folder"
+            echo "======================================================="
+            echo
+            echo "ffmpeg-$commit.tar.xz: FFmpeg n9.1 (commit $commit),"
+            echo "  the source of tools\\ffmpeg.exe and tools\\ffprobe.exe (LGPL 2.1 or later)."
+            echo "ffmpeg-build\\: the patches applied to it (patches\\*.patch, in order) and the"
+            echo "  scripts that build it: build-ffmpeg-windows.sh with ffmpeg-config.sh."
+            echo "  They come from https://github.com/SummitPlusPlus/TrueHDenc at commit $GITHUB_SHA."
+            echo "$(ls out/sources/mkvtoolnix-*.tar.xz | xargs -n1 basename): MKVToolNix, the source of"
+            echo "  tools\\mkvmerge.exe (GPL 2), as published at https://mkvtoolnix.download/sources/."
+          } | sed 's/$/\r/' > out/sources/README.txt
+          ls -lR out/sources
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tool-sources-${{ github.sha }}
+          path: out/sources/*
           retention-days: 30
       - uses: actions/cache/restore@v4
         with:

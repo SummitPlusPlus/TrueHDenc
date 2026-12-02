@@ -21,9 +21,13 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# The app joins here once Chris gives the GO for app releases (docs/TODO.md):
-#   "app": {"cargo": ["app/Cargo.toml"], "changelog": "app/CHANGELOG.md", "tag": "app-v"},
 PRODUCTS = {
+    "app": {
+        # The app's own crate; app-core has no version of its own (workspace 0.0.0).
+        "cargo": ["app/Cargo.toml"],
+        "changelog": "app/CHANGELOG.md",
+        "tag": "app-v",
+    },
     "thdenc": {
         # The first file is the program people download; the library must match.
         "cargo": ["encoder/thdenc-cli/Cargo.toml", "encoder/thdenc/Cargo.toml"],

@@ -55,7 +55,18 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [ ] When MKVToolNix releases a new version: move `scripts/fetch-mkvmerge-windows.sh`
       to it (pin the new SHA-256 after checking it) and recheck the 2 ms DTS
       timestamp shift (`docs/research/a2-windows-tools.md` §4).
-- [ ] Release zip (C1): carry the licence and README files of the tools folder.
+- [x] Step C1 (2026-12-02, PR #6): release `app-v0.1.0`, the portable zip with the tools,
+      licences and notices (also every Rust crate, Skia and its libraries), the Visual
+      C++ runtime next to the exe, the tools' source code on the release; CI runs the
+      zip on a new standard account. `docs/research/app-c1-release.md`.
+- [ ] Real-movie Arc test (APP-PLAN 5.3, includes the fidelity check of 5.2): Chris
+      runs `/mnt/project-files/app-release/RESULT-SHEET.md` with the release zip and
+      sends back the sheet and the app's `data\logs`. A fail gets fixed in 0.1.1.
+- [ ] Code-signing certificate (optional, costs money): would stop SmartScreen's
+      "Windows protected your PC" on first start. Ask Chris before buying one.
+- [ ] When Slint or skia-bindings are updated: check whether rust-skia publishes a
+      static-runtime (`-static`) Windows build; then link the C runtime in
+      (`+crt-static`) and drop the three Visual C++ DLLs from the zip.
 
 ## Encoder (part 1)
 
