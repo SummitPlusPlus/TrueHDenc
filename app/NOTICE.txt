@@ -1,0 +1,28 @@
+DTS2TrueHD
+Copyright 2026 the TrueHDenc authors
+https://github.com/SummitPlusPlus/TrueHDenc
+
+Licensed under the Apache License, Version 2.0 (LICENSE.txt). This covers
+DTS2TrueHD.exe's own code, including the TrueHD encoder thdenc built into it.
+
+thdenc: the layout of the high-resolution output timing field it writes is not
+in Dolby's public documents. It was worked out by the truehdd project
+(https://github.com/truehdd/truehdd, Apache-2.0, truehd/src/utils/timing.rs).
+No truehdd code is included.
+
+The window is made with Slint (https://slint.dev), used under the Slint
+Royalty-free Desktop, Mobile, and Web Applications License 2.0. The About
+window shows "About Slint" as that licence asks.
+
+The other open-source parts of DTS2TrueHD.exe and their licences are listed in
+THIRD-PARTY-NOTICES.txt. The programs in the tools folder are separate
+programs with their own licences: FFmpeg (LGPL 2.1 or later,
+tools\README-FFmpeg.txt) and mkvmerge from MKVToolNix (GPL 2,
+tools\README-mkvmerge.txt). Their source code is published with each release
+of DTS2TrueHD on GitHub ("tool sources" zip) and at the places named in those
+files.
+
+Dolby, Dolby TrueHD, Dolby Atmos and Dolby Digital Plus are trademarks of
+Dolby Laboratories. DTS, DTS-HD and DTS:X are trademarks of DTS, Inc. Sonos
+and Arc are trademarks of Sonos, Inc. Plex is a trademark of Plex, Inc. This
+project is not affiliated with or endorsed by any of them.
