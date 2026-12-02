@@ -71,6 +71,15 @@ tags anyway (`docs/research/cloud-tag-push.md`).
    and publishes the release `thdenc <version> for Windows x64` with the
    zip `thdenc-v<version>-windows-x64.zip`.
 
+The app (tag `app-v<version>`, since step C1) works the same way: `version`
+in `app/Cargo.toml` and a section in `app/CHANGELOG.md`. Its job takes the
+zip "App (Windows)" built and ran on a clean account
+(`DTS2TrueHD-windows-x64-<sha>`), checks it again with
+`scripts/check-app-zip.py`, and publishes `DTS2TrueHD-<version>-windows-x64.zip`
+with `DTS2TrueHD-<version>-tool-sources.zip` (FFmpeg at the pinned commit
+with our patches and build scripts, MKVToolNix's source; artifact
+`tool-sources-<sha>` of "Tools for Windows").
+
 Guards: the release only goes on a commit on `main` whose CI run passed,
 never on one whose `tests/reference/` holds disc clips (so never on
 `476f052` or anything else from before the history rewrite of 2026-12-01),
