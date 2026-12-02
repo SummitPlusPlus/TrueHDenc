@@ -6,7 +6,11 @@
 //! settings next to the program. Step B2: each file is read by the
 //! conversion engine (`app-core`) in the background, the file list shows its
 //! columns and status, and the Audio tracks pane sets up its job
-//! (`editor.rs`). Start and the queue come with step B3.
+//! (`editor.rs`). Step B3: the queue (`queue.rs`, `runner.rs`): Start, Stop,
+//! Retry failed, Clear completed, progress in the list, status bar, title
+//! bar and taskbar, When done with its countdown, keeping the PC awake
+//! (`system.rs`), Settings, Show log (`logs.rs`) and "Destination already
+//! exists".
 
 // A window app: no console window behind it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -15,9 +19,13 @@ mod demo;
 mod drop;
 mod editor;
 mod files;
+mod logs;
 mod portable;
 mod probing;
+mod queue;
+mod runner;
 mod startup_check;
+mod system;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -25,8 +33,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app_core::{Target, Tools};
+use app_core::{Options, Target, Tools};
 use editor::{Probe, RowRef, StatusKind};
+use queue::{Conflict, Run, WhenDone};
 
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -50,6 +59,43 @@ struct State {
     settings: portable::Settings,
     data_dir: Option<PathBuf>,
     about: Option<AboutWindow>,
+    queue: QueueState,
+    dialogs: Dialogs,
+}
+
+/// The queue's state beyond each file's own (`queue::Run`).
+#[derive(Default)]
+struct QueueState {
+    active: Option<Active>,
+    /// When the last run ended ("8:42") and whether it was stopped.
+    last: Option<(String, bool)>,
+    when_done: WhenDone,
+    taskbar: system::Taskbar,
+    /// Destinations that already exist, still to be answered before Start.
+    conflicts: Vec<PathBuf>,
+    /// The last job's number.
+    jobs: u64,
+}
+
+/// A running queue.
+struct Active {
+    started: Instant,
+    /// The file being converted; `None` between two files (and in the demo).
+    job: Option<runner::Job>,
+    /// The whole queue: 0 to 1, and the time left once it can be estimated.
+    fraction: f64,
+    remaining: Option<Duration>,
+}
+
+/// The windows besides the main one; each is made when first needed.
+#[derive(Default)]
+struct Dialogs {
+    settings: Option<SettingsWindow>,
+    log: Option<LogWindow>,
+    /// The log Show log shows, for Copy.
+    log_text: String,
+    exists: Option<ExistsWindow>,
+    countdown: Option<(CountdownWindow, Rc<slint::Timer>)>,
 }
 
 struct Args {
@@ -63,11 +109,25 @@ struct Args {
     screen: Option<demo::Screen>,
     /// Startup check only: add every new track the first audio track offers.
     add_tracks: bool,
+    /// Startup check only: also open this window (settings, countdown, log,
+    /// exists) and draw it over the main window.
+    dialog: Option<String>,
+    /// Startup check only: press Start once the files are set up and take
+    /// the picture when the queue has finished.
+    start: bool,
 }
 
 fn parse_args() -> Args {
-    let mut args =
-        Args { paths: Vec::new(), startup_check: None, theme: None, drag: false, screen: None, add_tracks: false };
+    let mut args = Args {
+        paths: Vec::new(),
+        startup_check: None,
+        theme: None,
+        drag: false,
+        screen: None,
+        add_tracks: false,
+        dialog: None,
+        start: false,
+    };
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         if a == "--startup-check" {
@@ -80,6 +140,10 @@ fn parse_args() -> Args {
             args.screen = it.next().and_then(|s| demo::Screen::parse(&s.to_string_lossy()));
         } else if a == "--add-tracks" {
             args.add_tracks = true;
+        } else if a == "--start" {
+            args.start = true;
+        } else if a == "--dialog" {
+            args.dialog = it.next().map(|d| d.to_string_lossy().into_owned());
         } else {
             // Files dropped on the program's icon or sent with "Open with".
             args.paths.push(PathBuf::from(a));
@@ -129,14 +193,24 @@ fn main() -> Result<(), slint::PlatformError> {
     if args.startup_check.is_some() && args.drag {
         let mut s = state.borrow_mut();
         for p in &args.paths {
-            if let drop::DragUpdate::Hover { heading, detail } = s.drag.hovered(p.clone()) {
+            if let drop::DragUpdate::Hover { heading, detail, refused } = s.drag.hovered(p.clone()) {
                 app.set_drag_heading(heading.into());
                 app.set_drag_detail(detail.into());
+                app.set_drag_refused(refused);
                 app.set_drag_active(true);
             }
         }
     } else if let Some(screen) = args.screen {
-        demo::fill(&mut state.borrow_mut().list, screen);
+        let mut s = state.borrow_mut();
+        match demo::fill(&mut s.list, screen) {
+            demo::QueueDemo::Idle => {}
+            demo::QueueDemo::Running { fraction, remaining } => {
+                s.queue.active =
+                    Some(Active { started: Instant::now(), job: None, fraction, remaining: Some(remaining) });
+                s.queue.when_done = WhenDone::Sleep;
+            }
+            demo::QueueDemo::Finished(at) => s.queue.last = Some((at.to_string(), false)),
+        }
     } else {
         add_paths(&app, &state, &args.paths);
     }
@@ -150,19 +224,65 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         let (weak, st) = (app.as_weak(), state.clone());
         let add_tracks = Cell::new(args.add_tracks);
+        let start = Cell::new(args.start);
         let ready = move || {
             let reading = st.borrow().list.entries().iter().any(|e| matches!(e.probe, Probe::Reading));
-            if !reading && add_tracks.replace(false) {
-                if let Some(app) = weak.upgrade() {
-                    add_offered_tracks(&app, &st);
-                }
+            if reading {
                 return false;
             }
-            !reading
+            let Some(app) = weak.upgrade() else { return true };
+            if add_tracks.replace(false) {
+                add_offered_tracks(&app, &st);
+                return false;
+            }
+            if start.replace(false) {
+                start_queue(&app, &st);
+                return false;
+            }
+            st.borrow().queue.active.is_none()
         };
-        startup_check::arm(&app, started, out, renderer, Box::new(ready));
+        let over = args.dialog.as_deref().and_then(|d| open_demo_dialog(&app, &state, d));
+        let wait = Duration::from_secs(if args.start { 900 } else { 60 });
+        startup_check::arm(&app, started, out, renderer, Box::new(ready), over, wait);
     }
     app.run()
+}
+
+/// Startup check `--dialog`: opens one of the dialogs as the mockup's frames
+/// 7 to 10 show it, and returns what draws it for the picture.
+fn open_demo_dialog(app: &AppWindow, state: &Rc<RefCell<State>>, which: &str) -> Option<startup_check::Snapshot> {
+    match which {
+        "settings" => {
+            show_settings(app, state);
+            let w = state.borrow().dialogs.settings.as_ref()?.as_weak();
+            Some(Box::new(move || w.upgrade().and_then(|w| w.window().take_snapshot().ok())))
+        }
+        "countdown" => {
+            start_countdown(app, state, WhenDone::ShutDown, "8:42".into());
+            let s = state.borrow();
+            let (w, timer) = s.dialogs.countdown.as_ref()?;
+            timer.stop();
+            w.set_heading(countdown_heading(WhenDone::ShutDown, 52).into());
+            w.set_left(52.0 / COUNTDOWN as f32);
+            let w = w.as_weak();
+            Some(Box::new(move || w.upgrade().and_then(|w| w.window().take_snapshot().ok())))
+        }
+        "log" => {
+            show_log(app, state);
+            let w = state.borrow().dialogs.log.as_ref()?.as_weak();
+            Some(Box::new(move || w.upgrade().and_then(|w| w.window().take_snapshot().ok())))
+        }
+        "exists" => {
+            let prisoners = state.borrow().list.entries().get(2)?.path.clone();
+            let more: Vec<PathBuf> =
+                state.borrow().list.entries().iter().skip(3).take(2).map(|e| e.path.clone()).collect();
+            state.borrow_mut().queue.conflicts = std::iter::once(prisoners).chain(more).collect();
+            ask_next_conflict(app, state);
+            let w = state.borrow().dialogs.exists.as_ref()?.as_weak();
+            Some(Box::new(move || w.upgrade().and_then(|w| w.window().take_snapshot().ok())))
+        }
+        _ => None,
+    }
 }
 
 /// The app's state, with the window's lists attached to it.
@@ -176,6 +296,8 @@ fn new_state(
     app.set_files(ModelRc::from(rows.clone()));
     let tracks = Rc::new(VecModel::<TrackRow>::default());
     app.set_tracks(ModelRc::from(tracks.clone()));
+    let when_done: Vec<slint::SharedString> = WhenDone::LABELS.iter().map(|&l| l.into()).collect();
+    app.set_when_done_choices(ModelRc::new(VecModel::from(when_done)));
     Rc::new(RefCell::new(State {
         list: files::FileList::default(),
         rows,
@@ -187,6 +309,8 @@ fn new_state(
         settings,
         data_dir,
         about: None,
+        queue: QueueState::default(),
+        dialogs: Dialogs::default(),
     }))
 }
 
@@ -207,20 +331,82 @@ fn refresh(app: &AppWindow, state: &State) {
         state.rows.set_vec(rows);
     }
     app.set_selected_count(state.list.selected_count() as i32);
-    let ready = entries.iter().filter(|e| e.setup().is_some_and(|s| !s.plan.new_tracks.is_empty())).count();
-    app.set_status_left(match (entries.len(), ready) {
-        (0, _) => "No files".into(),
-        (1, _) => "1 file".into(),
-        (n, 0) => format!("{n} files").into(),
-        (n, r) => format!("{n} files · {r} ready").into(),
-    });
+    let busy_selected = entries.iter().any(|e| e.selected && matches!(e.run, Run::Encoding(_)));
+    app.set_remove_enabled(state.list.selected_count() > 0 && !busy_selected);
+    refresh_queue(app, state);
     refresh_editor(app, state);
 }
 
-/// The Audio tracks pane: shown for the selected file once it's been read.
+/// The toolbar, status bar, title bar and taskbar for where the queue is.
+fn refresh_queue(app: &AppWindow, state: &State) {
+    let list = &state.list;
+    let counts = queue::counts(list);
+    let files = list.entries().len();
+    let running = state.queue.active.is_some();
+    let has_results = counts.completed > 0
+        || list.entries().iter().any(|e| matches!(e.run, Run::Failed(_)))
+        || (state.queue.last.is_some() && counts.failed > 0);
+    let start_visible = counts.ready > 0 || !has_results;
+    app.set_running(running);
+    app.set_start_visible(start_visible);
+    app.set_start_enabled(counts.ready > 0);
+    app.set_results_visible(has_results);
+    app.set_retry_enabled(counts.failed > 0);
+    app.set_when_done_visible(running || (start_visible && files > 1));
+    app.set_when_done(state.queue.when_done.index());
+
+    let status = if let Some(active) = &state.queue.active {
+        app.set_overall_progress(active.fraction as f32);
+        app.set_status_right(active.remaining.map(queue::remaining_text).unwrap_or_default().into());
+        queue::running_line(list)
+    } else {
+        match (files, counts.ready, &state.queue.last) {
+            (0, _, _) => "No files".into(),
+            (_, 0, Some((at, stopped))) => queue::finished_line(at, *stopped, &counts),
+            (1, _, _) => "1 file".into(),
+            (n, 0, None) => format!("{n} files"),
+            (n, r, _) => format!("{n} files · {r} ready"),
+        }
+    };
+    app.set_status_left(status.into());
+    let title = match state.queue.active.as_ref().and_then(|a| a.remaining) {
+        Some(r) => format!("{} remaining – DTS2TrueHD", queue::short_remaining(r)),
+        None => "DTS2TrueHD".into(),
+    };
+    app.set_window_title(title.into());
+}
+
+/// "Encoding stopped at 1:12:44." and the rest, for the problem line.
+fn split_problem(message: &str) -> (String, String) {
+    match message.find(". ") {
+        Some(i) => (message[..=i].to_string(), message[i + 2..].to_string()),
+        None if message.ends_with('.') => (message.to_string(), String::new()),
+        None => (format!("{message}."), String::new()),
+    }
+}
+
+/// The Audio tracks pane: shown for the selected file once it's been read,
+/// or with just the problem line for a file that couldn't be read.
 fn refresh_editor(app: &AppWindow, state: &State) {
-    let current = state.list.current().and_then(|i| state.list.entries()[i].setup());
-    let Some(setup) = current else {
+    let entry = state.list.current().map(|i| &state.list.entries()[i]);
+    let problem = entry.and_then(|e| match (&e.run, &e.probe) {
+        (Run::Failed(p), _) => Some(p.message.clone()),
+        (_, Probe::Failed { reason, .. }) => Some(reason.clone()),
+        _ => None,
+    });
+    let (lead, rest) = problem.as_deref().map(split_problem).unwrap_or_default();
+    app.set_problem_lead(lead.into());
+    app.set_problem_rest(rest.into());
+    app.set_editor_locked(entry.is_some_and(queue::is_locked));
+    if let Some(e) = entry.filter(|e| matches!(e.probe, Probe::Failed { .. })) {
+        state.tracks.set_vec(Vec::new());
+        app.set_editor_path(e.path.to_string_lossy().as_ref().into());
+        app.set_editor_has_setup(false);
+        app.set_editor_visible(true);
+        return;
+    }
+    app.set_editor_has_setup(true);
+    let Some(setup) = entry.and_then(files::Entry::setup) else {
         app.set_editor_visible(false);
         state.tracks.set_vec(Vec::new());
         return;
@@ -242,7 +428,7 @@ fn refresh_editor(app: &AppWindow, state: &State) {
 }
 
 fn row_of(e: &files::Entry) -> FileRow {
-    let c = editor::file_columns(&e.probe);
+    let c = queue::columns(e);
     FileRow {
         name: e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
         path: e.path.to_string_lossy().as_ref().into(),
@@ -258,6 +444,8 @@ fn row_of(e: &files::Entry) -> FileRow {
             StatusKind::Problem => 2,
         },
         selected: e.selected,
+        show_progress: c.progress.is_some(),
+        progress: c.progress.unwrap_or(0.0) as f32,
     }
 }
 
@@ -296,17 +484,31 @@ fn add_paths(app: &AppWindow, state: &Rc<RefCell<State>>, paths: &[PathBuf]) {
 /// A file has been read: show its tracks (if it's still in the list).
 fn probed(app: &AppWindow, state: &Rc<RefCell<State>>, path: &Path, probe: Probe) {
     let mut s = state.borrow_mut();
+    let suffix = s.settings.suffix.clone();
     if let Some(entry) = s.list.find_mut(path) {
         entry.probe = probe;
+        // The name Settings ask for ("Add to the file name").
+        if let Some(setup) = entry.setup_mut() {
+            setup.plan.destination = app_core::destination_with_suffix(&setup.info.path, &suffix);
+        }
         refresh(app, &s);
     }
 }
 
-/// Runs `f` on the selected file's setup, then shows the result.
+/// Runs `f` on the selected file's setup, then shows the result. A file
+/// that is queued, being converted or done can't be changed; one that was
+/// stopped, skipped or failed is set up anew.
 fn edit_current(app: &AppWindow, state: &Rc<RefCell<State>>, refresh_after: bool, f: impl FnOnce(&mut editor::Setup)) {
     let mut s = state.borrow_mut();
     let Some(i) = s.list.current() else { return };
-    let Some(setup) = s.list.get_mut(i).and_then(files::Entry::setup_mut) else { return };
+    let Some(entry) = s.list.get_mut(i) else { return };
+    if queue::is_locked(entry) {
+        return;
+    }
+    if matches!(entry.run, Run::Stopped | Run::Skipped(_) | Run::Failed(_)) {
+        entry.run = Run::Idle;
+    }
+    let Some(setup) = entry.setup_mut() else { return };
     f(setup);
     if refresh_after {
         refresh(app, &s);
@@ -332,9 +534,11 @@ fn add_offered_tracks(app: &AppWindow, state: &Rc<RefCell<State>>) {
 
 fn wire(app: &AppWindow, state: &Rc<RefCell<State>>) {
     probing::set_receiver(app, state);
+    runner::set_receiver(app, state);
     wire_toolbar(app, state);
     wire_drop(app, state);
     wire_editor(app, state);
+    wire_queue(app, state);
 }
 
 /// The Audio tracks pane's buttons, radio buttons and text boxes.
@@ -523,9 +727,10 @@ fn wire_drop(app: &AppWindow, state: &Rc<RefCell<State>>) {
         };
         let Some(app) = weak.upgrade() else { return EventResult::Propagate };
         match update {
-            drop::DragUpdate::Hover { heading, detail } => {
+            drop::DragUpdate::Hover { heading, detail, refused } => {
                 app.set_drag_heading(heading.into());
                 app.set_drag_detail(detail.into());
+                app.set_drag_refused(refused);
                 app.set_drag_active(true);
             }
             drop::DragUpdate::Leave => app.set_drag_active(false),
@@ -576,9 +781,588 @@ fn wire_close(app: &AppWindow, state: &Rc<RefCell<State>>) {
         if let Some(about) = s.about.take() {
             let _ = about.hide();
         }
+        // Closing while a file is converted stops it: what it wrote is deleted.
+        let job = s.queue.active.take().and_then(|a| a.job);
+        let dialogs = std::mem::take(&mut s.dialogs);
+        drop(s);
+        if let Some(job) = job {
+            job.stop();
+        }
+        system::keep_awake(false);
+        hide_dialogs(dialogs);
         let _ = slint::quit_event_loop();
         slint::CloseRequestResponse::HideWindow
     });
+}
+
+/// Seconds the When done countdown gives before the PC sleeps or shuts down
+/// (HandBrake waits 60 seconds too).
+const COUNTDOWN: u32 = 60;
+
+/// The toolbar's queue buttons, the problem line's buttons and the dialogs.
+fn wire_queue(app: &AppWindow, state: &Rc<RefCell<State>>) {
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_start(move || {
+        if let Some(app) = weak.upgrade() {
+            start_queue(&app, &st);
+        }
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_stop(move || {
+        if let Some(app) = weak.upgrade() {
+            stop_queue(&app, &st);
+        }
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_retry_failed(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let (queued, reread) = {
+            let mut s = st.borrow_mut();
+            queue::retry_failed(&mut s.list)
+        };
+        let tools = st.borrow().tools.clone();
+        st.borrow().prober.read(reread, tools);
+        refresh(&app, &st.borrow());
+        if queued > 0 {
+            launch(&app, &st);
+        }
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_retry(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let retry = {
+            let mut s = st.borrow_mut();
+            let Some(path) = s.list.current().map(|i| s.list.entries()[i].path.clone()) else { return };
+            if s.queue.active.is_none() {
+                queue::new_run(&mut s.list);
+            }
+            (queue::retry_one(&mut s.list, &path), path)
+        };
+        match retry {
+            (queue::Retry::Queued, _) => {
+                refresh(&app, &st.borrow());
+                launch(&app, &st);
+            }
+            (queue::Retry::Reread, path) => {
+                let tools = st.borrow().tools.clone();
+                st.borrow().prober.read(vec![path], tools);
+                refresh(&app, &st.borrow());
+            }
+            (queue::Retry::Nothing, _) => {}
+        }
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_clear_completed(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let mut s = st.borrow_mut();
+        queue::clear_completed(&mut s.list);
+        if s.list.entries().is_empty() {
+            s.queue.last = None;
+        }
+        refresh(&app, &s);
+    });
+
+    let st = state.clone();
+    app.on_when_done_changed(move |i| {
+        st.borrow_mut().queue.when_done = WhenDone::from_index(i);
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_show_settings(move || {
+        if let Some(app) = weak.upgrade() {
+            show_settings(&app, &st);
+        }
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_show_log(move || {
+        if let Some(app) = weak.upgrade() {
+            show_log(&app, &st);
+        }
+    });
+
+    let st = state.clone();
+    app.on_open_location(move || {
+        let s = st.borrow();
+        let Some(e) = s.list.current().map(|i| &s.list.entries()[i]) else { return };
+        match &e.run {
+            Run::Completed(dest) => system::show_in_folder(dest),
+            _ => system::show_in_folder(&e.path),
+        }
+    });
+}
+
+/// Start: checks the destinations, asks about those that exist (unless
+/// Settings say what to do), then runs the queue.
+fn start_queue(app: &AppWindow, state: &Rc<RefCell<State>>) {
+    let mut s = state.borrow_mut();
+    if s.queue.active.is_some() || !s.queue.conflicts.is_empty() {
+        return;
+    }
+    let check = queue::check_start(&mut s.list);
+    if check.queued == 0 {
+        refresh(app, &s);
+        return;
+    }
+    let choice = match s.settings.if_exists {
+        portable::IfExists::Ask => None,
+        portable::IfExists::Replace => Some(Conflict::Replace),
+        portable::IfExists::KeepBoth => Some(Conflict::KeepBoth),
+        portable::IfExists::Skip => Some(Conflict::Skip),
+    };
+    match choice {
+        None if !check.conflicts.is_empty() => {
+            s.queue.conflicts = check.conflicts;
+            drop(s);
+            ask_next_conflict(app, state);
+        }
+        _ => {
+            for path in &check.conflicts {
+                queue::resolve(&mut s.list, path, choice.expect("set"));
+            }
+            queue::begin(&mut s.list);
+            drop(s);
+            launch(app, state);
+        }
+    }
+}
+
+/// "Destination already exists" for the first unanswered conflict.
+fn ask_next_conflict(app: &AppWindow, state: &Rc<RefCell<State>>) {
+    let mut s = state.borrow_mut();
+    let Some(source) = s.queue.conflicts.first().cloned() else { return };
+    let Some(dest) = s.list.find(&source).and_then(|i| Some(s.list.entries()[i].setup()?.plan.destination.clone()))
+    else {
+        return;
+    };
+    let more = s.queue.conflicts.len() - 1;
+    if s.dialogs.exists.is_none() {
+        let Ok(w) = ExistsWindow::new() else { return };
+        let (weak, st) = (app.as_weak(), state.clone());
+        w.on_choose(move |i| {
+            let Some(app) = weak.upgrade() else { return };
+            answer_conflict(&app, &st, i);
+        });
+        let st = state.clone();
+        w.window().on_close_requested(move || {
+            st.borrow_mut().queue.conflicts.clear();
+            slint::CloseRequestResponse::HideWindow
+        });
+        s.dialogs.exists = Some(w);
+    }
+    let w = s.dialogs.exists.as_ref().expect("made");
+    w.set_file_name(dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into());
+    w.set_folder(dest.parent().map(|d| d.display().to_string()).unwrap_or_default().into());
+    w.set_more(more as i32);
+    w.set_for_all(false);
+    let _ = w.show();
+}
+
+/// Replace (0), Keep both (1), Skip (2) or Cancel (3) in "Destination already exists".
+fn answer_conflict(app: &AppWindow, state: &Rc<RefCell<State>>, choice: i32) {
+    let mut s = state.borrow_mut();
+    let for_all = s.dialogs.exists.as_ref().is_some_and(|w| w.get_for_all());
+    if let Some(w) = &s.dialogs.exists {
+        let _ = w.hide();
+    }
+    let choice = match choice {
+        0 => Conflict::Replace,
+        1 => Conflict::KeepBoth,
+        2 => Conflict::Skip,
+        _ => {
+            s.queue.conflicts.clear();
+            refresh(app, &s);
+            return;
+        }
+    };
+    let answered: Vec<PathBuf> = if for_all {
+        std::mem::take(&mut s.queue.conflicts)
+    } else if s.queue.conflicts.is_empty() {
+        Vec::new()
+    } else {
+        vec![s.queue.conflicts.remove(0)]
+    };
+    for path in &answered {
+        queue::resolve(&mut s.list, path, choice);
+    }
+    if s.queue.conflicts.is_empty() {
+        queue::begin(&mut s.list);
+        drop(s);
+        launch(app, state);
+    } else {
+        drop(s);
+        ask_next_conflict(app, state);
+    }
+}
+
+/// Runs the queued files, one after another.
+fn launch(app: &AppWindow, state: &Rc<RefCell<State>>) {
+    {
+        let mut s = state.borrow_mut();
+        if s.queue.active.is_some() {
+            return;
+        }
+        s.queue.active = Some(Active { started: Instant::now(), job: None, fraction: 0.0, remaining: None });
+        s.queue.last = None;
+        if s.settings.prevent_sleep {
+            system::keep_awake(true);
+        }
+    }
+    next_job(app, state);
+}
+
+/// Starts the next queued file, or ends the run when none is left.
+fn next_job(app: &AppWindow, state: &Rc<RefCell<State>>) {
+    let mut s = state.borrow_mut();
+    loop {
+        let Some(i) = queue::next(&s.list) else {
+            let when_done = s.queue.when_done;
+            let at = finish(app, &mut s, false);
+            drop(s);
+            if when_done != WhenDone::Nothing {
+                start_countdown(app, state, when_done, at);
+            }
+            return;
+        };
+        let tools = s.tools.clone();
+        let options =
+            Options { full_check: s.settings.full_check, check_copies: s.settings.check_copies, threads: None };
+        s.queue.jobs += 1;
+        let id = s.queue.jobs;
+        let data_dir = s.data_dir.clone();
+        let entry = s.list.get_mut(i).expect("in range");
+        let Some(setup) = entry.setup().filter(|s| !s.plan.new_tracks.is_empty()) else {
+            entry.run = Run::Skipped("No new tracks".into());
+            continue;
+        };
+        let (info, plan) = (setup.info.clone(), setup.plan.clone());
+        match tools.as_ref() {
+            Ok(tools) => {
+                entry.run = Run::Encoding(queue::Live::default());
+                let job = runner::start(id, tools.clone(), info, plan, options);
+                if let Some(active) = s.queue.active.as_mut() {
+                    active.job = Some(job);
+                }
+                refresh(app, &s);
+                return;
+            }
+            Err(e) => {
+                let log = format!("Source: {}\nFAILED: {e}\n", plan.source.display());
+                logs::save(data_dir.as_deref(), &plan.source, &log);
+                entry.run = Run::Failed(queue::Problem::of(e, log));
+            }
+        }
+    }
+}
+
+/// What a job reports, on the UI thread.
+fn job_update(app: &AppWindow, state: &Rc<RefCell<State>>, id: u64, update: runner::Update) {
+    let mut s = state.borrow_mut();
+    let Some(active) = s.queue.active.as_mut() else { return };
+    let Some(source) = active.job.as_ref().filter(|j| j.id == id).map(|j| j.source.clone()) else { return };
+    let Some(i) = s.list.find(&source) else { return };
+    match update {
+        runner::Update::Stage(text) => {
+            if let Run::Encoding(live) = &mut s.list.get_mut(i).expect("found").run {
+                live.stage = text;
+            }
+        }
+        runner::Update::Progress(p) => {
+            if let Run::Encoding(live) = &mut s.list.get_mut(i).expect("found").run {
+                live.fraction = p.fraction;
+                live.remaining = p.remaining;
+            }
+            let fraction = queue::overall_fraction(&s.list);
+            let active = s.queue.active.as_mut().expect("running");
+            let elapsed = active.started.elapsed().as_secs_f64();
+            active.fraction = fraction;
+            active.remaining = (fraction > 0.01 && elapsed > 3.0)
+                .then(|| Duration::from_secs_f64(elapsed / fraction * (1.0 - fraction)));
+        }
+        runner::Update::Finished(result) => {
+            if let Some(job) = s.queue.active.as_mut().and_then(|a| a.job.take()) {
+                // The thread has sent its last message: this returns at once.
+                job.stop();
+            }
+            let data_dir = s.data_dir.clone();
+            let entry = s.list.get_mut(i).expect("found");
+            match *result {
+                Ok(report) => {
+                    logs::save(data_dir.as_deref(), &source, &report.log);
+                    entry.run = Run::Completed(report.destination);
+                }
+                Err(f) if f.error == app_core::Error::Cancelled => entry.run = Run::Stopped,
+                Err(f) => {
+                    logs::save(data_dir.as_deref(), &source, &f.log);
+                    entry.run = Run::Failed(queue::Problem::of(&f.error, f.log));
+                }
+            }
+            let fraction = queue::overall_fraction(&s.list);
+            if let Some(a) = s.queue.active.as_mut() {
+                a.fraction = fraction;
+            }
+            drop(s);
+            next_job(app, state);
+            return;
+        }
+    }
+    let progress = s.queue.active.as_ref().map(|a| a.fraction);
+    refresh(app, &s);
+    s.queue.taskbar.set(app.window(), progress);
+}
+
+/// Ends the run; returns the time it ended ("8:42").
+fn finish(app: &AppWindow, s: &mut State, stopped: bool) -> String {
+    s.queue.active = None;
+    let at = logs::clock_now();
+    s.queue.last = Some((at.clone(), stopped));
+    system::keep_awake(false);
+    s.queue.taskbar.set(app.window(), None);
+    refresh(app, s);
+    at
+}
+
+/// Stop: the file being converted is stopped (its partial file deleted),
+/// the queued ones go back to Ready, completed files stay.
+fn stop_queue(app: &AppWindow, state: &Rc<RefCell<State>>) {
+    let job = {
+        let mut s = state.borrow_mut();
+        queue::stop(&mut s.list);
+        s.queue.active.as_mut().and_then(|a| a.job.take())
+    };
+    if let Some(job) = job {
+        job.stop();
+    }
+    let mut s = state.borrow_mut();
+    if s.queue.active.is_some() {
+        finish(app, &mut s, true);
+    }
+}
+
+/// "Your PC will shut down in 52 seconds"
+fn countdown_heading(action: WhenDone, seconds: u32) -> String {
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    match action {
+        WhenDone::Sleep => format!("Your PC will go to sleep in {seconds} {unit}"),
+        _ => format!("Your PC will shut down in {seconds} {unit}"),
+    }
+}
+
+/// The When done countdown (mockup frame 8). The choice goes back to
+/// "Do nothing" once it has run or been cancelled, so the next queue
+/// doesn't shut the PC down unasked.
+fn start_countdown(app: &AppWindow, state: &Rc<RefCell<State>>, action: WhenDone, at: String) {
+    let Ok(w) = CountdownWindow::new() else { return };
+    w.set_heading(countdown_heading(action, COUNTDOWN).into());
+    w.set_line(format!("The queue finished at {at}.").into());
+    w.set_left(1.0);
+    w.set_now_label(if action == WhenDone::Sleep { "Sleep now" } else { "Shut down now" }.into());
+
+    let act = move || {
+        let _ = match action {
+            WhenDone::Sleep => system::sleep(),
+            WhenDone::ShutDown => system::shut_down(),
+            WhenDone::Nothing => Ok(()),
+        };
+    };
+    let close = {
+        let (weak, st) = (app.as_weak(), state.clone());
+        move || {
+            let mut s = st.borrow_mut();
+            if let Some((w, timer)) = s.dialogs.countdown.take() {
+                timer.stop();
+                let _ = w.hide();
+            }
+            s.queue.when_done = WhenDone::Nothing;
+            if let Some(app) = weak.upgrade() {
+                refresh(&app, &s);
+            }
+        }
+    };
+
+    let timer = Rc::new(slint::Timer::default());
+    let left = Cell::new(COUNTDOWN);
+    let (weak, close_t) = (w.as_weak(), close.clone());
+    timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
+        let n = left.get().saturating_sub(1);
+        left.set(n);
+        if let Some(w) = weak.upgrade() {
+            w.set_heading(countdown_heading(action, n).into());
+            w.set_left(n as f32 / COUNTDOWN as f32);
+        }
+        if n == 0 {
+            // Closing first: the timer is dropped with the window's entry.
+            let close_t = close_t.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                close_t();
+                act();
+            });
+        }
+    });
+    let close_now = close.clone();
+    w.on_now(move || {
+        close_now();
+        act();
+    });
+    let close_cancel = close.clone();
+    w.on_cancel(close_cancel);
+    w.window().on_close_requested(move || {
+        close();
+        slint::CloseRequestResponse::HideWindow
+    });
+    let _ = w.show();
+    state.borrow_mut().dialogs.countdown = Some((w, timer));
+}
+
+/// Settings (mockup frame 7).
+fn show_settings(app: &AppWindow, state: &Rc<RefCell<State>>) {
+    let mut s = state.borrow_mut();
+    if s.dialogs.settings.is_none() {
+        let Ok(w) = SettingsWindow::new() else { return };
+        let choices: Vec<slint::SharedString> = portable::IfExists::LABELS.iter().map(|&l| l.into()).collect();
+        w.set_if_exists_choices(ModelRc::new(VecModel::from(choices)));
+
+        let (weak, st) = (w.as_weak(), state.clone());
+        w.on_suffix_edited(move |text| {
+            if let Some(w) = weak.upgrade() {
+                w.set_example(settings_example(&st.borrow(), &text).into());
+            }
+        });
+        let (weak, app_weak, st) = (w.as_weak(), app.as_weak(), state.clone());
+        w.on_ok(move || {
+            let (Some(w), Some(app)) = (weak.upgrade(), app_weak.upgrade()) else { return };
+            let mut s = st.borrow_mut();
+            let old = s.settings.suffix.clone();
+            let new = portable::clean_suffix(&w.get_suffix());
+            s.settings.suffix = new.clone();
+            s.settings.if_exists = portable::IfExists::from_index(w.get_if_exists());
+            s.settings.full_check = w.get_full_check();
+            s.settings.check_copies = w.get_check_copies();
+            s.settings.prevent_sleep = w.get_prevent_sleep();
+            if old != new {
+                rename_destinations(&mut s.list, &old, &new);
+            }
+            if let Some(dir) = s.data_dir.clone() {
+                let _ = s.settings.save(&dir);
+            }
+            // A running queue follows the new choice at once.
+            if s.queue.active.is_some() {
+                system::keep_awake(s.settings.prevent_sleep);
+            }
+            refresh(&app, &s);
+            let _ = w.hide();
+        });
+        let weak = w.as_weak();
+        w.on_cancel(move || {
+            if let Some(w) = weak.upgrade() {
+                let _ = w.hide();
+            }
+        });
+        let st = state.clone();
+        w.on_open_logs(move || {
+            if let Some(dir) = logs::folder(st.borrow().data_dir.as_deref()) {
+                system::open_folder(&dir);
+            }
+        });
+        s.dialogs.settings = Some(w);
+    }
+    let w = s.dialogs.settings.as_ref().expect("made");
+    w.set_suffix(s.settings.suffix.as_str().into());
+    w.set_example(settings_example(&s, &s.settings.suffix).into());
+    w.set_if_exists(s.settings.if_exists.index());
+    w.set_full_check(s.settings.full_check);
+    w.set_check_copies(s.settings.check_copies);
+    w.set_prevent_sleep(s.settings.prevent_sleep);
+    let _ = w.show();
+}
+
+/// "Sicario (2015) (DTS2TrueHD).mkv": the selected (or first) file's new name.
+fn settings_example(s: &State, suffix: &str) -> String {
+    let entries = s.list.entries();
+    let source = s.list.current().or(if entries.is_empty() { None } else { Some(0) }).map(|i| entries[i].path.clone());
+    let source = source.unwrap_or_else(|| PathBuf::from("Movie.mkv"));
+    let dest = app_core::destination_with_suffix(&source, &portable::clean_suffix(suffix));
+    dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// A new "Add to the file name": files whose destination is still the one
+/// the old suffix gave get the new one; destinations typed by hand stay.
+fn rename_destinations(list: &mut files::FileList, old: &str, new: &str) {
+    for i in 0..list.entries().len() {
+        let entry = list.get_mut(i).expect("in range");
+        if queue::is_locked(entry) {
+            continue;
+        }
+        if let Some(setup) = entry.setup_mut() {
+            let source = setup.info.path.clone();
+            if setup.plan.destination == app_core::destination_with_suffix(&source, old) {
+                setup.plan.destination = app_core::destination_with_suffix(&source, new);
+            }
+        }
+    }
+}
+
+/// Show log (mockup frame 9) for the selected file.
+fn show_log(app: &AppWindow, state: &Rc<RefCell<State>>) {
+    let _ = app;
+    let mut s = state.borrow_mut();
+    let Some(entry) = s.list.current().map(|i| &s.list.entries()[i]) else { return };
+    let log = match (&entry.run, &entry.probe) {
+        (Run::Failed(p), _) => p.log.clone(),
+        (_, Probe::Failed { log, .. }) => log.clone(),
+        _ => return,
+    };
+    let name = entry.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if s.dialogs.log.is_none() {
+        let Ok(w) = LogWindow::new() else { return };
+        let st = state.clone();
+        w.on_copy(move || {
+            let text = st.borrow().dialogs.log_text.clone();
+            if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                let _ = clipboard.set_text(text);
+            }
+        });
+        let st = state.clone();
+        w.on_open_logs(move || {
+            if let Some(dir) = logs::folder(st.borrow().data_dir.as_deref()) {
+                system::open_folder(&dir);
+            }
+        });
+        let weak = w.as_weak();
+        w.on_close_clicked(move || {
+            if let Some(w) = weak.upgrade() {
+                let _ = w.hide();
+            }
+        });
+        s.dialogs.log = Some(w);
+    }
+    let lines: Vec<LogLine> =
+        logs::lines(&log).into_iter().map(|(text, kind)| LogLine { text: text.into(), kind: kind as i32 }).collect();
+    let w = s.dialogs.log.as_ref().expect("made");
+    w.set_file_name(name.into());
+    w.set_lines(ModelRc::new(VecModel::from(lines)));
+    let _ = w.show();
+    s.dialogs.log_text = log;
+}
+
+fn hide_dialogs(d: Dialogs) {
+    if let Some(w) = d.settings {
+        let _ = w.hide();
+    }
+    if let Some(w) = d.log {
+        let _ = w.hide();
+    }
+    if let Some(w) = d.exists {
+        let _ = w.hide();
+    }
+    if let Some((w, timer)) = d.countdown {
+        timer.stop();
+        let _ = w.hide();
+    }
 }
 
 /// The Audio tracks pane driven through the window, as a user would: Slint's
@@ -623,9 +1407,7 @@ mod ui_tests {
         state.borrow().list.entries()[file].setup().unwrap().plan.clone()
     }
 
-    #[test]
     fn track_editor() {
-        i_slint_backend_testing::init_integration_test_with_system_time();
         let app = AppWindow::new().unwrap();
         app.window().set_size(slint::LogicalSize::new(1280.0, 768.0));
         app.show().unwrap();
@@ -701,11 +1483,101 @@ mod ui_tests {
         assert!(!app.get_editor_visible());
     }
 
+    /// Start, the queue's statuses, Retry failed and Stop, through the
+    /// window. Without the tools every job fails at once ("Can't find …"),
+    /// which runs the whole queue without converting anything.
+    fn queue_through_the_window() {
+        let app = AppWindow::new().unwrap();
+        app.window().set_size(slint::LogicalSize::new(1280.0, 768.0));
+        app.show().unwrap();
+        let missing = Err(app_core::Error::ToolMissing("ffmpeg".into()));
+        let state = new_state(&app, missing, portable::Settings::default(), None);
+        wire(&app, &state);
+        let _ = demo::fill(&mut state.borrow_mut().list, demo::Screen::Setup);
+        refresh(&app, &state.borrow());
+        assert!(app.get_start_visible() && app.get_start_enabled() && app.get_when_done_visible());
+        assert!(!app.get_results_visible());
+
+        click(&app, "Start", 0);
+        let statuses: Vec<String> = app.get_files().iter().map(|r| r.status.to_string()).collect();
+        assert_eq!(statuses[..7], ["Failed", "Failed", "Failed", "Failed", "Failed", "Failed", "Skipped"]);
+        let row = app.get_files().row_data(0).unwrap();
+        assert_eq!(row.detail, "Can't find ffmpeg");
+        assert!(!app.get_running());
+        assert!(app.get_status_left().contains(" · 0 completed, 6 failed, 6 skipped"), "{}", app.get_status_left());
+        // Nothing left to start: Retry failed takes Start's place.
+        assert!(!app.get_start_visible() && app.get_results_visible() && app.get_retry_enabled());
+        assert!(!app.get_when_done_visible());
+        // The selected file's problem line, and its tracks can be changed again.
+        assert_eq!(app.get_problem_lead(), "Can't find ffmpeg.");
+        assert!(app.get_problem_rest().starts_with("Put it back"));
+        assert!(!app.get_editor_locked());
+        // Changing a failed file makes it Ready again.
+        click(&app, "Add TrueHD", 0);
+        assert_eq!(app.get_files().row_data(0).unwrap().status, "Ready");
+        assert!(app.get_start_visible() && app.get_start_enabled());
+        click(&app, "Retry failed", 0);
+        assert_eq!(app.get_files().row_data(1).unwrap().status, "Failed");
+        assert_eq!(app.get_files().row_data(0).unwrap().status, "Ready");
+    }
+
+    /// Screen 5: Stop puts the running and queued files back, keeps the
+    /// completed ones, and the status bar says when it stopped.
+    fn running_screen_and_stop() {
+        let app = AppWindow::new().unwrap();
+        app.show().unwrap();
+        let missing = Err(app_core::Error::ToolMissing("ffmpeg".into()));
+        let state = new_state(&app, missing, portable::Settings::default(), None);
+        wire(&app, &state);
+        {
+            let mut s = state.borrow_mut();
+            let demo::QueueDemo::Running { fraction, remaining } = demo::fill(&mut s.list, demo::Screen::Running)
+            else {
+                panic!()
+            };
+            s.queue.active = Some(Active { started: Instant::now(), job: None, fraction, remaining: Some(remaining) });
+        }
+        refresh(&app, &state.borrow());
+        assert!(app.get_running());
+        assert_eq!(app.get_status_left(), "Encoding file 3 of 10");
+        assert_eq!(app.get_status_right(), "41 minutes remaining");
+        assert_eq!(app.get_window_title(), "0:41 remaining – DTS2TrueHD");
+        let prisoners = app.get_files().row_data(2).unwrap();
+        assert_eq!((prisoners.status.as_str(), prisoners.detail.as_str()), ("Encoding", "6 minutes remaining"));
+        assert!(prisoners.show_progress);
+        assert!(app.get_editor_locked());
+        // The file being converted can't be removed.
+        assert!(!app.get_remove_enabled());
+
+        click(&app, "Stop", 0);
+        assert!(!app.get_running());
+        let statuses: Vec<String> = app.get_files().iter().map(|r| r.status.to_string()).collect();
+        assert_eq!(statuses[..4], ["Completed", "Completed", "Ready", "Ready"]);
+        assert_eq!(app.get_files().row_data(2).unwrap().detail, "Stopped. Nothing was saved.");
+        assert!(app.get_start_visible() && app.get_results_visible());
+        assert_eq!(app.get_status_left(), "12 files · 8 ready");
+        click(&app, "Clear completed", 0);
+        assert_eq!(app.get_files().row_count(), 10);
+    }
+
+    /// Slint's testing backend can be set up once per process, so the
+    /// window tests run one after another in one test.
+    #[test]
+    fn window() {
+        i_slint_backend_testing::init_integration_test_with_system_time();
+        track_editor();
+        queue_through_the_window();
+        running_screen_and_stop();
+    }
+
     #[test]
     fn files_that_cant_be_read() {
         let missing: Result<Tools, app_core::Error> = Err(app_core::Error::ToolMissing("ffprobe".into()));
         match probing::read(&missing, Path::new("x.mkv")) {
-            Probe::Failed(why) => assert!(why.starts_with("Can't find ffprobe."), "{why}"),
+            Probe::Failed { reason, log } => {
+                assert!(reason.starts_with("Can't find ffprobe."), "{reason}");
+                assert!(log.contains("FAILED: Can't find ffprobe."), "{log}");
+            }
             other => panic!("{other:?}"),
         }
     }

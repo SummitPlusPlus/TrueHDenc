@@ -13,8 +13,9 @@ use std::path::PathBuf;
 /// What a drag event means for the window.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DragUpdate {
-    /// Show or update the overlay.
-    Hover { heading: String, detail: String },
+    /// Show or update the overlay; `refused` when nothing in the drag can be
+    /// added (mockup frame 11).
+    Hover { heading: String, detail: String, refused: bool },
     /// Hide the overlay.
     Leave,
     /// A dropped path; the paths of one drop arrive one after another.
@@ -36,7 +37,7 @@ impl DragTracker {
         }
         self.hovered.push(path);
         let (heading, detail) = overlay_text(&self.hovered);
-        DragUpdate::Hover { heading, detail }
+        DragUpdate::Hover { heading, detail, refused: refused(&self.hovered) }
     }
 
     pub fn cancelled(&mut self) -> DragUpdate {
@@ -51,14 +52,19 @@ impl DragTracker {
     }
 }
 
+/// Whether nothing in the drag is an MKV file or a folder.
+pub fn refused(paths: &[PathBuf]) -> bool {
+    !paths.iter().any(|p| p.is_dir() || crate::files::is_mkv(p))
+}
+
 /// The overlay's two lines for the paths being dragged, as worded in the
-/// mockup: "Add 2 files and 1 folder" / "Files in subfolders won't be added."
+/// mockup: "Add 2 files and 1 folder" / "Files in subfolders won't be added.",
+/// or, with nothing that can be added, frame 11's "Can't add these files".
 pub fn overlay_text(paths: &[PathBuf]) -> (String, String) {
     let folders = paths.iter().filter(|p| p.is_dir()).count();
     let files = paths.iter().filter(|p| !p.is_dir() && crate::files::is_mkv(p)).count();
     if files == 0 && folders == 0 {
-        // Wording to be confirmed with the dialogs of step B1.
-        return ("Only MKV files can be added".into(), String::new());
+        return ("Can't add these files".into(), "Only MKV files and folders can be added.".into());
     }
     let mut parts = Vec::new();
     if files > 0 {
@@ -101,7 +107,11 @@ mod tests {
             text(&[p("Season 1"), p("Season 2")]),
             ("Add 2 folders".into(), "Files in subfolders won't be added.".into())
         );
-        assert_eq!(text(&[p("c.txt")]), ("Only MKV files can be added".into(), String::new()));
+        assert_eq!(
+            text(&[p("c.txt")]),
+            ("Can't add these files".into(), "Only MKV files and folders can be added.".into())
+        );
+        assert!(refused(&[p("c.txt")]) && !refused(&[p("c.txt"), p("a.mkv")]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

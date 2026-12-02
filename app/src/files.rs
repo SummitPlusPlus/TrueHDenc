@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 use crate::editor::{Probe, Setup};
+use crate::queue::Run;
 
 /// One MKV file in the list.
 #[derive(Clone, Debug)]
@@ -17,11 +18,15 @@ pub struct Entry {
     pub selected: bool,
     /// What the engine read from the file, and its setup.
     pub probe: Probe,
+    /// Its place in the queue (step B3).
+    pub run: Run,
+    /// Part of the queue's current or last run ("Encoding file 3 of 10").
+    pub in_run: bool,
 }
 
 impl Entry {
     pub fn new(path: PathBuf, size: u64) -> Entry {
-        Entry { path, size, selected: false, probe: Probe::Reading }
+        Entry { path, size, selected: false, probe: Probe::Reading, run: Run::Idle, in_run: false }
     }
 
     /// The setup, once the file has been read.
@@ -206,8 +211,17 @@ impl FileList {
     }
 
     pub fn remove_selected(&mut self) {
-        self.entries.retain(|e| !e.selected);
+        self.retain(|e| !e.selected);
+    }
+
+    /// Keeps the entries `keep` says yes to.
+    pub fn retain(&mut self, keep: impl FnMut(&Entry) -> bool) {
+        self.entries.retain(keep);
         self.anchor = None;
+    }
+
+    pub fn find(&self, path: &Path) -> Option<usize> {
+        self.entries.iter().position(|e| e.path == path)
     }
 }
 

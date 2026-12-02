@@ -9,6 +9,13 @@
 //! `demo.rs`) and `--add-tracks` (once the files are read, add every new
 //! track the first audio track offers), so CI can draw each screen of the
 //! mockup in both themes.
+//!
+//! Step B3 adds `--screen running|done` (screens 5 and 6) and `--dialog
+//! settings|countdown|log|exists` (frames 7 to 10): the dialog is opened as
+//! well and drawn over the middle of the main window in the picture. Its
+//! title bar is Windows' own, so it isn't in the picture. `--start` presses
+//! Start once the files are set up and takes the picture when the queue has
+//! finished: CI converts its test film with the app this way.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -19,8 +26,19 @@ use slint::ComponentHandle;
 
 use crate::AppWindow;
 
+/// Draws a second window (a dialog) for the picture.
+pub type Snapshot = Box<dyn Fn() -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>>;
+
 /// `ready` says when the window shows what it should (every file read).
-pub fn arm(app: &AppWindow, started: Instant, out: PathBuf, renderer: String, ready: Box<dyn Fn() -> bool>) {
+pub fn arm(
+    app: &AppWindow,
+    started: Instant,
+    out: PathBuf,
+    renderer: String,
+    ready: Box<dyn Fn() -> bool>,
+    over: Option<Snapshot>,
+    max_wait: Duration,
+) {
     let first_frame: Rc<Cell<Option<Duration>>> = Rc::new(Cell::new(None));
     let ff = first_frame.clone();
     let notifier = app.window().set_rendering_notifier(move |state, _| {
@@ -45,12 +63,12 @@ pub fn arm(app: &AppWindow, started: Instant, out: PathBuf, renderer: String, re
         if waited < frame.unwrap_or_default() + Duration::from_millis(500) {
             return;
         }
-        if !ready() && waited < Duration::from_secs(60) {
+        if !ready() && waited < max_wait {
             return;
         }
         t.stop();
         let Some(app) = weak.upgrade() else { return };
-        let result = save(&app, &out, &renderer, frame, notifier_ok);
+        let result = save(&app, &out, &renderer, frame, notifier_ok, over.as_ref());
         if let Err(e) = result {
             let _ = std::fs::write(out.with_extension("error.txt"), e.to_string());
         }
@@ -67,8 +85,12 @@ fn save(
     renderer: &str,
     frame: Option<Duration>,
     notifier_ok: bool,
+    over: Option<&Snapshot>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let shot = app.window().take_snapshot()?;
+    let mut shot = app.window().take_snapshot()?;
+    if let Some(dialog) = over.and_then(|f| f()) {
+        paste_centered(&mut shot, &dialog);
+    }
     let file = std::fs::File::create(out)?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), shot.width(), shot.height());
     enc.set_color(png::ColorType::Rgba);
@@ -85,4 +107,29 @@ fn save(
     });
     std::fs::write(out.with_extension("json"), serde_json::to_vec_pretty(&json)?)?;
     Ok(())
+}
+
+/// Puts `top` in the middle of `base`, with a one-pixel grey frame around
+/// it as Windows draws one.
+fn paste_centered(
+    base: &mut slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    top: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+) {
+    let (bw, bh) = (base.width() as usize, base.height() as usize);
+    let (tw, th) = (top.width() as usize, top.height() as usize);
+    let x0 = bw.saturating_sub(tw) / 2;
+    let y0 = bh.saturating_sub(th) / 2;
+    let frame = slint::Rgba8Pixel { r: 0x8A, g: 0x8A, b: 0x8A, a: 0xFF };
+    let src = top.as_slice();
+    let dst = base.make_mut_slice();
+    for y in 0..th.min(bh) {
+        for x in 0..tw.min(bw) {
+            let (dx, dy) = (x0 + x, y0 + y);
+            if dx >= bw || dy >= bh {
+                continue;
+            }
+            let edge = x == 0 || y == 0 || x + 1 == tw || y + 1 == th;
+            dst[dy * bw + dx] = if edge { frame } else { src[y * tw + x] };
+        }
+    }
 }

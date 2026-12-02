@@ -251,6 +251,9 @@ jobs:
   # Step B2: pictures of each screen of the approved mockup, drawn with the
   # mockup's sample files and with the film-like test file read by the tools
   # the app ships (artifact app-screens), and those tools in the zip.
+  # Step B3: screens 5 and 6 and frames 7 to 11 (queue, dialogs, no-MKV drag),
+  # and the test film converted through the app's own queue (Start pressed by
+  # --start), checked with ffprobe and its log.
   app-windows:
     name: App (Windows)
     needs: [rust-linux, ffmpeg-windows]
@@ -315,12 +318,21 @@ jobs:
           $env:DTS2TRUEHD_FFMPEG = "$PWD\out\tools\ffmpeg.exe"
           $env:DTS2TRUEHD_FFPROBE = "$PWD\out\tools\ffprobe.exe"
           $env:DTS2TRUEHD_MKVMERGE = "$PWD\out\tools\mkvmerge.exe"
-          # 1 to 4 are the mockup's screens 1 to 4 (5 and 6 come with the queue, step B3).
+          Set-Content "$movies\notes.txt" "x"
+          Set-Content "$movies\cover.jpg" "x"
+          # The mockup's screens 1 to 6 and frames 7 to 11.
           $screens = [ordered]@{
             "1-empty" = @()
             "2-drag" = @("--drag", "`"$movies\Sicario (2015).mkv`"", "`"$movies\Arrival (2016).mkv`"", "`"$movies`"")
             "3-single" = @("--screen", "single")
             "4-setup" = @("--screen", "setup")
+            "5-running" = @("--screen", "running")
+            "6-done" = @("--screen", "done")
+            "7-settings" = @("--screen", "setup", "--dialog", "settings")
+            "8-countdown" = @("--screen", "done", "--dialog", "countdown")
+            "9-log" = @("--screen", "done", "--dialog", "log")
+            "10-exists" = @("--screen", "setup", "--dialog", "exists")
+            "11-no-mkv" = @("--drag", "`"$movies\notes.txt`"", "`"$movies\cover.jpg`"")
             "test-film" = @("--add-tracks", "`"$film`"")
           }
           $failed = @()
@@ -332,6 +344,31 @@ jobs:
             }
           }
           if ($failed) { throw "No picture of: $($failed -join ', ')" }
+      - name: Convert the test film through the queue
+        shell: pwsh
+        run: |
+          $exe = "target/release/DTS2TrueHD.exe"
+          $out = (Resolve-Path out/screens).Path
+          $dir = New-Item -ItemType Directory -Force out/queue
+          Copy-Item out/ffmpeg-check/test-film.mkv "$dir/Test film.mkv"
+          $env:SLINT_BACKEND = "winit-skia"
+          $env:DTS2TRUEHD_FFMPEG = "$PWD\out\tools\ffmpeg.exe"
+          $env:DTS2TRUEHD_FFPROBE = "$PWD\out\tools\ffprobe.exe"
+          $env:DTS2TRUEHD_MKVMERGE = "$PWD\out\tools\mkvmerge.exe"
+          $p = Start-Process $exe -ArgumentList "--startup-check", "`"$out\queue-done-light.png`"", "--theme", "light", "--add-tracks", "--start", "`"$dir\Test film.mkv`"" -PassThru -Wait
+          $new = "$dir\Test film (DTS2TrueHD).mkv"
+          if (-not (Test-Path $new)) { throw "The queue wrote no new file (exit $($p.ExitCode))" }
+          $log = Get-ChildItem target/release/data/logs/*.log | Sort-Object LastWriteTime | Select-Object -Last 1
+          Copy-Item $log.FullName "$out/queue-test-film.log"
+          $text = Get-Content $log.FullName -Raw
+          if ($text -notmatch "bit for bit") { throw "The log doesn't show the bit-for-bit check:`n$text" }
+          $streams = & out/tools/ffprobe.exe -v error -show_entries "stream=codec_name,channels" -of csv=p=0 "$new"
+          "## Test film converted by the app's queue`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          $streams | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          if (-not ($streams -match "^truehd")) { throw "No TrueHD track in the new file: $streams" }
+          if (-not ($streams -match "^flac")) { throw "No FLAC track in the new file: $streams" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -644,7 +681,7 @@ jobs:
           mkvmerge --version
           cargo test --release -p app-core -- --nocapture 2>&1 | tee app-engine.log
           { echo '## App engine (Linux)'; echo '```'; grep -E 'bit for bit|^test |Can.t encode|Encoding stopped|test result' app-engine.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          grep -q 'test result: ok. 9 passed' app-engine.log
+          grep -q 'test result: ok. 10 passed' app-engine.log
 
   app-engine-windows:
     name: App engine (Windows, the tools the app ships)
@@ -669,7 +706,7 @@ jobs:
           $env:DTS2TRUEHD_FFPROBE = "$PWD\out\tools\ffprobe.exe"
           $env:DTS2TRUEHD_MKVMERGE = "$PWD\out\tools\mkvmerge.exe"
           cargo test --release -p app-core -- --nocapture 2>&1 | Tee-Object app-engine.log
-          $ok = Select-String -Path app-engine.log -Pattern 'test result: ok. 9 passed' -Quiet
+          $ok = Select-String -Path app-engine.log -Pattern 'test result: ok. 10 passed' -Quiet
           "## App engine (Windows)`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
           Select-String -Path app-engine.log -Pattern 'bit for bit|^test |encode|Encoding stopped|test result' | ForEach-Object { $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY

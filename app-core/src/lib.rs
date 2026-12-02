@@ -22,7 +22,10 @@ pub use engine::{run, Event, Failure, NewTrackReport, Progress, Report, Stage};
 pub use error::{clock, size, Error};
 pub use layout::ChannelLayout;
 pub use offer::{offer, Offer, Target, Unavailable};
-pub use plan::{default_destination, default_name, DefaultAudio, NewTrack, Options, Plan};
+pub use plan::{
+    default_destination, default_name, destination_with_suffix, numbered_destination, DefaultAudio, NewTrack, Options,
+    Plan, DEFAULT_SUFFIX,
+};
 pub use probe::{probe, AudioInfo, MediaInfo, SourceKind, Track, TrackFlags, TrackKind};
 pub use process::CancelToken;
 pub use tools::Tools;

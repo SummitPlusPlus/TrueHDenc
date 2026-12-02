@@ -258,6 +258,9 @@ impl<'a> Job<'a> {
         self.log(self.tools.versions());
         self.log(format!("Source: {}", plan.source.display()));
         self.log(format!("Destination: {}", plan.destination.display()));
+        for n in &plan.new_tracks {
+            self.log(format!("New track: {} from track {}", n.name, n.source));
+        }
         plan.preflight(info)?;
         self.check_cancel()?;
 
@@ -330,9 +333,13 @@ impl<'a> Job<'a> {
         self.check_cancel()?;
 
         // 4. Done.
-        if plan.destination.exists() {
+        if plan.destination.exists() && !plan.replace {
             return Err(Error::DestinationExists(plan.destination.clone()));
         }
+        if plan.replace {
+            self.log(format!("Replacing {}", plan.destination.display()));
+        }
+        // On Windows and Unix a rename replaces an existing file in one step.
         fs::rename(&partial, &plan.destination).map_err(|e| Error::io(&plan.destination, e))?;
         cleanup.done = true;
         drop(cleanup);

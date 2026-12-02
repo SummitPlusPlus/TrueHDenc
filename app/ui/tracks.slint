@@ -90,8 +90,14 @@ export component TracksPane inherits Rectangle {
     // "Video, subtitles, chapters and attachments are copied over unchanged."
     in property <string> copied;
     in property <string> destination;
-    // While the file is being converted nothing can be changed (step B3).
+    // While the file is queued, being converted or done nothing can be changed (step B3).
     in property <bool> locked;
+    // False for a file that couldn't be read: only the problem line shows.
+    in property <bool> has-setup: true;
+    // The problem line of a file that failed (mockup screen 6): the first
+    // sentence in bold, then the rest.
+    in property <string> problem-lead;
+    in property <string> problem-rest;
 
     // target: 0 = FLAC, 1 = TrueHD
     callback add-track(int /* source id */, int /* target */);
@@ -100,6 +106,9 @@ export component TracksPane inherits Rectangle {
     callback rename-track(int /* new-track index */, string);
     callback destination-edited(string);
     callback browse();
+    callback retry();
+    callback show-log();
+    callback open-location();
 
     cols := TrackColumns { total: root.width; }
 
@@ -130,8 +139,95 @@ export component TracksPane inherits Rectangle {
             }
         }
 
+        // What went wrong, with what can be done about it.
+        if root.problem-lead != "": HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 12px;
+            padding-bottom: 8px;
+            Rectangle {
+                border-width: 1px;
+                border-color: Theme.err-line;
+                border-radius: 4px;
+                background: Theme.err-bg;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 8px;
+                            background: Theme.err;
+                            Path {
+                                width: 16px;
+                                height: 16px;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 16;
+                                viewbox-height: 16;
+                                commands: "M5.5 5.5l5 5 M10.5 5.5l-5 5";
+                                stroke: Theme.err-on;
+                                stroke-width: 1.4px;
+                                stroke-line-cap: round;
+                                fill: transparent;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: root.problem-lead;
+                                font-size: Theme.body;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 0;
+                            }
+                            Text {
+                                text: root.problem-rest;
+                                font-size: Theme.body;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 0;
+                        SmallButton {
+                            height: 28px;
+                            text: "Retry";
+                            font-size: Theme.body;
+                            clicked => { root.retry(); }
+                        }
+                        SmallButton {
+                            height: 28px;
+                            text: "Show log";
+                            font-size: Theme.body;
+                            clicked => { root.show-log(); }
+                        }
+                        SmallButton {
+                            height: 28px;
+                            text: "Open file location";
+                            font-size: Theme.body;
+                            clicked => { root.open-location(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !root.has-setup: Rectangle { vertical-stretch: 1; }
+
         // Column headers
-        Rectangle {
+        if root.has-setup: Rectangle {
             height: 28px;
             Rectangle { y: 0; height: 1px; background: Theme.line; }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
@@ -151,7 +247,7 @@ export component TracksPane inherits Rectangle {
             }
         }
 
-        ListView {
+        if root.has-setup: ListView {
             vertical-stretch: 1;
             opacity: root.locked ? 0.55 : 1;
             for row[index] in root.tracks: Rectangle {
@@ -255,7 +351,7 @@ export component TracksPane inherits Rectangle {
         }
 
         // What else is copied, and where the new file goes.
-        Rectangle {
+        if root.has-setup: Rectangle {
             Rectangle { y: 0; height: 1px; background: Theme.line; }
             VerticalLayout {
                 padding-left: 16px;

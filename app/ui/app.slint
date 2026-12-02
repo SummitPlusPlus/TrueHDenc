@@ -3,15 +3,17 @@
 // toolbar, file list as an Explorer details table, status bar.
 // Step A1 (docs/APP-PLAN.md) filled in the window, the file list and drag and
 // drop; step B2 the file list's columns and the Audio tracks pane
-// (tracks.slint); Start and the queue come with step B3.
+// (tracks.slint); step B3 the queue (Start, Stop, Retry failed, Clear
+// completed, When done, progress) and the windows of dialogs.slint.
 
-import { ListView, AboutSlint, Palette } from "std-widgets.slint";
+import { ListView, AboutSlint, Palette, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Icons, ToolbarButton, StartButton, ToolbarSeparator, PlainButton } from "controls.slint";
+import { Icons, ToolbarButton, StartButton, StopButton, ToolbarSeparator, PlainButton, Bar } from "controls.slint";
 import { TracksPane, TrackRow } from "tracks.slint";
+import { SettingsWindow, CountdownWindow, LogWindow, LogLine, ExistsWindow } from "dialogs.slint";
 
-// Exported so the startup check can draw either theme.
-export { Palette, TrackRow }
+// Exported so the startup check can draw either theme, and the dialogs.
+export { Palette, TrackRow, SettingsWindow, CountdownWindow, LogWindow, LogLine, ExistsWindow }
 
 export struct FileRow {
     name: string,
@@ -27,6 +29,9 @@ export struct FileRow {
     // 0: normal, 1: quiet (No changes, Skipped, Queued), 2: a problem (Failed)
     status-kind: int,
     selected: bool,
+    // The Progress column, while the file is being converted.
+    show-progress: bool,
+    progress: float,
 }
 
 // Widths of the file list's columns, from the mockup's grid:
@@ -69,6 +74,40 @@ component Cell inherits Text {
     color: Theme.text2;
     vertical-alignment: center;
     overflow: elide;
+}
+
+// A 2 px dashed outline (Slint draws only solid borders): 6 px dashes.
+component Dashes inherits Rectangle {
+    property <int> across: floor(self.width / 12px);
+    property <int> down: floor(self.height / 12px);
+    for i in root.across: Rectangle {
+        x: i * 12px + 3px;
+        y: 0;
+        width: 6px;
+        height: 2px;
+        background: Theme.text3;
+    }
+    for i in root.across: Rectangle {
+        x: i * 12px + 3px;
+        y: parent.height - 2px;
+        width: 6px;
+        height: 2px;
+        background: Theme.text3;
+    }
+    for i in root.down: Rectangle {
+        x: 0;
+        y: i * 12px + 3px;
+        width: 2px;
+        height: 6px;
+        background: Theme.text3;
+    }
+    for i in root.down: Rectangle {
+        x: parent.width - 2px;
+        y: i * 12px + 3px;
+        width: 2px;
+        height: 6px;
+        background: Theme.text3;
+    }
 }
 
 export component AboutWindow inherits Window {
@@ -122,11 +161,35 @@ export component AppWindow inherits Window {
     in property <[FileRow]> files;
     // Drag over the window from Explorer.
     in property <bool> drag-active;
+    // Nothing in the drag can be added (mockup frame 11).
+    in property <bool> drag-refused;
     in property <string> drag-heading;
     in property <string> drag-detail;
     in property <string> status-left;
     out property <bool> any-selected: root.selected-count > 0;
     in property <int> selected-count;
+    // Remove is off while the selection holds the file being converted.
+    in property <bool> remove-enabled: root.any-selected;
+
+    // The queue (step B3): which toolbar buttons show, and the progress.
+    in property <string> window-title: "DTS2TrueHD";
+    in property <bool> running;
+    in property <bool> start-visible: true;
+    in property <bool> start-enabled;
+    in property <bool> results-visible;
+    in property <bool> retry-enabled;
+    in property <bool> when-done-visible;
+    in-out property <int> when-done;
+    in property <[string]> when-done-choices: ["Do nothing", "Sleep", "Shut down"];
+    // "41 minutes remaining" and the whole queue's progress, while it runs.
+    in property <string> status-right;
+    in property <float> overall-progress;
+
+    // The selected file's problem line and whether its tracks can be changed.
+    in property <bool> editor-locked;
+    in property <bool> editor-has-setup: true;
+    in property <string> problem-lead;
+    in property <string> problem-rest;
 
     // The Audio tracks pane, shown for the selected file once it has been read.
     in property <bool> editor-visible;
@@ -147,8 +210,17 @@ export component AppWindow inherits Window {
     callback rename-track(int, string);
     callback destination-edited(string);
     callback browse-destination();
+    callback start();
+    callback stop();
+    callback retry-failed();
+    callback clear-completed();
+    callback when-done-changed(int);
+    callback show-settings();
+    callback retry();
+    callback show-log();
+    callback open-location();
 
-    title: "DTS2TrueHD";
+    title: root.window-title;
     icon: @image-url("icons/app-32.png");
     background: Theme.chrome;
     preferred-width: 1280px;
@@ -160,7 +232,7 @@ export component AppWindow inherits Window {
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
-            if event.text == Key.Delete && root.any-selected {
+            if event.text == Key.Delete && root.remove-enabled {
                 root.remove-selected();
                 return accept;
             }
@@ -182,7 +254,7 @@ export component AppWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: 2px;
-                        alignment: start;
+                        alignment: LayoutAlignment.start;
                         ToolbarButton {
                             y: 6px;
                             text: "Add files…";
@@ -199,14 +271,52 @@ export component AppWindow inherits Window {
                             y: 6px;
                             text: "Remove";
                             icon: Icons.remove;
-                            enabled: root.any-selected;
+                            enabled: root.remove-enabled;
                             clicked => { root.remove-selected(); }
                         }
                         ToolbarSeparator { }
-                        StartButton {
+                        if root.start-visible && !root.running: StartButton {
                             y: 6px;
-                            // Starts once the conversion engine is in (steps A3 and B3).
-                            enabled: false;
+                            enabled: root.start-enabled;
+                            clicked => { root.start(); }
+                        }
+                        if root.running: StopButton {
+                            y: 6px;
+                            clicked => { root.stop(); }
+                        }
+                        if root.results-visible && !root.running: PlainButton {
+                            y: 6px;
+                            min-width: 0;
+                            text: "Retry failed";
+                            primary: !root.start-visible && root.retry-enabled;
+                            enabled: root.retry-enabled;
+                            clicked => { root.retry-failed(); }
+                        }
+                        if root.results-visible && !root.running: Rectangle { width: 4px; }
+                        if root.results-visible && !root.running: PlainButton {
+                            y: 6px;
+                            min-width: 0;
+                            text: "Clear completed";
+                            clicked => { root.clear-completed(); }
+                        }
+                        if root.when-done-visible: HorizontalLayout {
+                            padding-left: 12px;
+                            spacing: 8px;
+                            Text {
+                                text: "When done:";
+                                font-size: Theme.body;
+                                color: Theme.text2;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                y: 7px;
+                                width: 130px;
+                                height: 30px;
+                                model: root.when-done-choices;
+                                current-index <=> root.when-done;
+                                accessible-label: "When done";
+                                selected => { root.when-done-changed(self.current-index); }
+                            }
                         }
                     }
 
@@ -216,8 +326,7 @@ export component AppWindow inherits Window {
                             y: 6px;
                             text: "Settings";
                             icon: Icons.settings;
-                            // The Settings window is drawn in step B1 and built in B3.
-                            enabled: false;
+                            clicked => { root.show-settings(); }
                         }
                         ToolbarButton {
                             y: 6px;
@@ -343,7 +452,15 @@ export component AppWindow inherits Window {
                                             text: @markdown("\{file.detail}");
                                         }
                                     }
-                                    Rectangle { width: row-cols.progress; }
+                                    Rectangle {
+                                        width: row-cols.progress;
+                                        if file.show-progress: Bar {
+                                            x: 10px;
+                                            width: parent.width - 22px;
+                                            y: (parent.height - self.height) / 2;
+                                            value: file.progress;
+                                        }
+                                    }
                                 }
 
                                 row-touch := TouchArea {
@@ -360,7 +477,7 @@ export component AppWindow inherits Window {
 
                     // Files dragged over the window: outline the list and say what
                     // dropping will do.
-                    if root.drag-active: Rectangle {
+                    if root.drag-active && !root.drag-refused: Rectangle {
                         x: 6px;
                         y: 6px;
                         width: parent.width - 12px;
@@ -400,6 +517,13 @@ export component AppWindow inherits Window {
                         tracks: root.tracks;
                         copied: root.copied;
                         destination: root.destination;
+                        locked: root.editor-locked;
+                        has-setup: root.editor-has-setup;
+                        problem-lead: root.problem-lead;
+                        problem-rest: root.problem-rest;
+                        retry => { root.retry(); }
+                        show-log => { root.show-log(); }
+                        open-location => { root.open-location(); }
                         add-track(source, target) => { root.add-track(source, target); }
                         remove-track(i) => { root.remove-track(i); }
                         set-default(row) => { root.set-default(row); }
@@ -417,12 +541,75 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
+                    spacing: 16px;
                     Text {
                         text: root.status-left;
                         font-size: Theme.small;
                         color: Theme.text2;
                         vertical-alignment: center;
+                        horizontal-stretch: 1;
                     }
+                    if root.running: HorizontalLayout {
+                        spacing: 12px;
+                        horizontal-stretch: 0;
+                        Text {
+                            text: root.status-right;
+                            font-size: Theme.small;
+                            color: Theme.text2;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Bar {
+                                width: 220px;
+                                value: root.overall-progress;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dragged files with no MKV in them (mockup frame 11): a dashed
+        // outline over the whole content area, nothing is added on drop.
+        if root.drag-active && root.drag-refused: Rectangle {
+            x: 7px;
+            y: 52px;
+            width: parent.width - 14px;
+            height: parent.height - 52px - 38px;
+            border-radius: 4px;
+            background: Theme.drop-fill;
+            Dashes { }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                HorizontalLayout {
+                    alignment: center;
+                    Path {
+                        width: 28px;
+                        height: 28px;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 28;
+                        viewbox-height: 28;
+                        commands: "M25 14a11 11 0 1 1-22 0a11 11 0 1 1 22 0z M6.5 21.5l15-15";
+                        stroke: Theme.text2;
+                        stroke-width: 1.6px;
+                        fill: transparent;
+                    }
+                }
+                Text {
+                    text: root.drag-heading;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.drag-detail;
+                    font-size: Theme.body;
+                    color: Theme.text2;
+                    horizontal-alignment: center;
                 }
             }
         }
