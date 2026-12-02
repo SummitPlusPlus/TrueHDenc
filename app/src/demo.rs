@@ -8,8 +8,13 @@ use std::path::PathBuf;
 
 use app_core::{AudioInfo, ChannelLayout, MediaInfo, SourceKind, Target, Track, TrackFlags, TrackKind};
 
+use std::time::Duration;
+
+use app_core::Error;
+
 use crate::editor::{Probe, Setup};
 use crate::files::{Entry, FileList};
+use crate::queue::{Live, Problem, Run};
 
 /// The mockup's screens that show files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +23,10 @@ pub enum Screen {
     Single,
     /// 4 · Batch: files being set up.
     Setup,
+    /// 5 · Batch running.
+    Running,
+    /// 6 · Batch finished, two files failed.
+    Done,
 }
 
 impl Screen {
@@ -25,10 +34,37 @@ impl Screen {
         match name {
             "single" => Some(Screen::Single),
             "setup" => Some(Screen::Setup),
+            "running" => Some(Screen::Running),
+            "done" => Some(Screen::Done),
             _ => None,
         }
     }
 }
+
+/// Where the queue is on screens 5 and 6.
+pub enum QueueDemo {
+    Idle,
+    /// Running: the whole queue's progress and time left.
+    Running {
+        fraction: f64,
+        remaining: Duration,
+    },
+    /// Finished at this time.
+    Finished(&'static str),
+}
+
+/// The log of the mockup's Show log window (frame 9).
+pub const PRISONERS_LOG: &str = "DTS2TrueHD engine 0.1.0
+ffmpeg n9.1, ffprobe n9.1, mkvmerge v102.0
+Source: D:\\Movies\\Prisoners (2013)\\Prisoners (2013).mkv
+Destination: D:\\Movies\\Prisoners (2013)\\Prisoners (2013) (DTS2TrueHD).mkv
+New track: FLAC 7.1 from track 1
+== Encoding FLAC 7.1…
+ffmpeg -nostdin -hide_banner -v error -xerror -flags bitexact -i \"D:\\Movies\\Prisoners (2013)\\Prisoners (2013).mkv\" -map 0:1 -c:a flac -compression_level 8 -f flac \"D:\\Movies\\Prisoners (2013)\\Prisoners (2013) (DTS2TrueHD).mkv.parts\\track1.flac\" -map 0:1 -c:a pcm_s32le -f s32le pipe:1
+ffmpeg: Decoding error: Invalid data found when processing input
+
+FAILED: Encoding stopped at 1:12:44. The DTS-HD track is damaged at this point. Nothing was saved.
+";
 
 /// Name, duration, size in GB and audio of each file, as in the mockup.
 const LIBRARY: &[(&str, f64, f64, &str, &str)] = &[
@@ -46,29 +82,92 @@ const LIBRARY: &[(&str, f64, f64, &str, &str)] = &[
     ("Drive (2011)", 6012.0, 30.4, "7.1", "eng"),
 ];
 
+/// Where each file is on screens 5 (running) and 6 (done), as in the mockup.
+const RUNNING: [&str; 12] = [
+    "done", "done", "running", "queued", "queued", "queued", "queued", "queued", "skipped", "skipped", "queued",
+    "queued",
+];
+const DONE: [&str; 12] =
+    ["done", "mismatch", "failed", "done", "done", "done", "done", "done", "skipped", "skipped", "done", "done"];
+
 /// Fills the list as the mockup's screen shows it.
-pub fn fill(list: &mut FileList, screen: Screen) {
+pub fn fill(list: &mut FileList, screen: Screen) -> QueueDemo {
     let files = match screen {
         Screen::Single => 1,
-        Screen::Setup => LIBRARY.len(),
+        _ => LIBRARY.len(),
+    };
+    let states = match screen {
+        Screen::Running => Some(RUNNING),
+        Screen::Done => Some(DONE),
+        _ => None,
     };
     for (i, &(name, duration, gb, layout, lang)) in LIBRARY.iter().take(files).enumerate() {
         let path = PathBuf::from(format!(r"D:\Movies\{name}\{name}.mkv"));
-        let mut setup = Setup::new(media(&path, duration, gb, layout, lang));
-        match screen {
-            Screen::Single => {
+        let mut info = media(&path, duration, gb, layout, lang);
+        if states.is_some() && name == "Prisoners (2013)" {
+            prisoners(&mut info);
+        }
+        let mut setup = Setup::new(info);
+        let state = states.map(|s| s[i]);
+        match (screen, state) {
+            (Screen::Single, _) => {
                 setup.add(1, Target::Flac);
                 setup.add(1, Target::TrueHd);
             }
-            Screen::Setup if i < 6 => {
+            (Screen::Setup, _) if i < 6 => {
                 setup.add(1, Target::Flac);
             }
-            Screen::Setup => {}
+            (_, Some(s)) if s != "skipped" => {
+                setup.add(1, Target::Flac);
+            }
+            _ => {}
         }
         let mut entry = Entry::new(path, (gb * f64::from(1u32 << 30)) as u64);
+        let destination = setup.plan.destination.clone();
         entry.probe = Probe::Ready(Box::new(setup));
-        entry.selected = i == 0;
+        entry.selected = i == if states.is_some() { 2 } else { 0 };
+        if let Some(s) = state {
+            entry.in_run = s != "skipped";
+            entry.run = match s {
+                "done" => Run::Completed(destination),
+                "running" => Run::Encoding(Live {
+                    fraction: 0.43,
+                    remaining: Some(Duration::from_secs(6 * 60)),
+                    stage: "Encoding FLAC 7.1…".into(),
+                }),
+                "queued" => Run::Queued,
+                "skipped" => Run::Skipped("No new tracks".into()),
+                "mismatch" => Run::Failed(Problem::of(
+                    &Error::Check("FLAC track came out as 5.1 instead of 7.1".into()),
+                    String::new(),
+                )),
+                _ => Run::Failed(Problem::of(
+                    &Error::SourceDamaged { at: 4364.0, codec: "DTS-HD".into(), detail: String::new() },
+                    PRISONERS_LOG.into(),
+                )),
+            };
+        }
         list.push(entry);
+    }
+    match screen {
+        Screen::Running => QueueDemo::Running { fraction: 0.24, remaining: Duration::from_secs(41 * 60) },
+        Screen::Done => QueueDemo::Finished("8:42"),
+        _ => QueueDemo::Idle,
+    }
+}
+
+/// Prisoners on screens 5 and 6: DTS-HD MA 7.1 and a French AC-3 5.1, no
+/// attachments ("Video, subtitles and chapters are copied over unchanged.").
+fn prisoners(info: &mut MediaInfo) {
+    info.attachments = 0;
+    info.tracks.retain(|t| t.id != 2);
+    if let Some(t) = info.tracks.iter_mut().find(|t| t.id == 3) {
+        t.language = "fre".into();
+        t.name = Some("AC-3 5.1".into());
+        if let Some(a) = t.audio.as_mut() {
+            a.channels = 6;
+            a.layout = ChannelLayout::parse("5.1(side)", 6);
+        }
     }
 }
 

@@ -1077,14 +1077,18 @@ name = "dts2truehd"
 version = "0.1.0"
 dependencies = [
  "app-core",
+ "arboard",
+ "chrono",
  "i-slint-backend-testing",
  "isolang",
  "png",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
+ "windows",
  "winresource",
 ]
 

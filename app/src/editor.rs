@@ -17,8 +17,12 @@ pub enum Probe {
     /// mkvmerge and ffprobe are reading it.
     Reading,
     Ready(Box<Setup>),
-    /// It can't be converted; the reason in words.
-    Failed(String),
+    /// It can't be converted: the reason in words, and the programs' own
+    /// output for Show log.
+    Failed {
+        reason: String,
+        log: String,
+    },
 }
 
 /// A probed file and the job the user is setting up for it.
@@ -63,7 +67,7 @@ pub struct TrackView {
 }
 
 /// The columns of a file's row in the file list.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileColumns {
     pub duration: String,
     pub audio: String,
@@ -71,6 +75,8 @@ pub struct FileColumns {
     pub status: String,
     pub detail: String,
     pub status_kind: StatusKind,
+    /// The Progress column's bar (0 to 1), while the file is converted.
+    pub progress: Option<f64>,
 }
 
 /// How a status is drawn.
@@ -217,9 +223,9 @@ impl Setup {
 pub fn file_columns(probe: &Probe) -> FileColumns {
     match probe {
         Probe::Reading => FileColumns::default(),
-        Probe::Failed(why) => FileColumns {
+        Probe::Failed { reason, .. } => FileColumns {
             status: "Failed".into(),
-            detail: why.clone(),
+            detail: reason.clone(),
             status_kind: StatusKind::Problem,
             ..FileColumns::default()
         },
@@ -232,6 +238,7 @@ pub fn file_columns(probe: &Probe) -> FileColumns {
                 status: if ready { "Ready" } else { "No changes" }.into(),
                 detail: String::new(),
                 status_kind: if ready { StatusKind::Normal } else { StatusKind::Quiet },
+                progress: None,
             }
         }
     }
@@ -520,7 +527,7 @@ pub(crate) mod tests {
         s.add(1, Target::Flac);
         let c = file_columns(&Probe::Ready(Box::new(s)));
         assert_eq!((c.new_tracks.as_str(), c.status.as_str()), ("FLAC 7.1", "Ready"));
-        let c = file_columns(&Probe::Failed("Couldn't read the file.".into()));
+        let c = file_columns(&Probe::Failed { reason: "Couldn't read the file.".into(), log: String::new() });
         assert_eq!((c.status.as_str(), c.status_kind), ("Failed", StatusKind::Problem));
     }
 

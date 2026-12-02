@@ -30,9 +30,18 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [ ] About window: draw it in the mockup first (no invented screens; A1 has a plain
       one). Decide whether the Name column sorts (the mockup shows a sort arrow; the app
       keeps the order files were added in, which is the queue order).
-- [ ] Step B3: trim spaces at the ends of the Destination before Start (the box keeps
-      what was typed, `editor.rs`); show the programs' output for "Couldn't read the
-      file" in Show log; Start, the queue statuses and progress.
+- [x] Step B3 (2026-12-02, PR #5): Start / Stop, Retry failed, Clear completed, queue
+      statuses and progress (list, status bar, title bar, taskbar), When done with the
+      60-second countdown, keeping the PC awake, Settings, Show log (also with the
+      programs' output for "Couldn't read the file"), Destination already exists (Replace
+      keeps the old file until the new one is checked), the no-MKV drag; spaces at the
+      ends of the Destination dropped at Start. `docs/research/app-b3-queue.md`.
+- [ ] B3 gate: Chris runs a batch from the zip in `app-b3/` (Stop mid-file keeps completed
+      files and deletes the partial one, Retry failed, When done countdown). Not seen on a
+      real Windows screen yet: taskbar progress, keeping awake, Sleep / Shut down, the
+      dialogs' title bars.
+- [ ] Queue: files set up while the queue runs wait for the next Start (they aren't
+      added to the running queue). Ask Chris if he wants them to join it.
 - [ ] Measure Slint's renderers on a real Windows PC (start time, text sharpness):
       the app uses Skia untested (CI's runner has no screen, so it can't tell;
       `docs/research/app-a1-skeleton.md` §5). Only from a zip Chris runs himself

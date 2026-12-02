@@ -122,7 +122,7 @@ that ends them with the app, and are killed within about 50 ms of Stop.
 
 ## 4. Results (Linux, FFmpeg n9.1 from `scripts/build-ffmpeg-linux.sh` with zlib, mkvmerge 82)
 
-`cargo test --release -p app-core` (8 end-to-end tests, about 90 s on 4 cores).
+`cargo test --release -p app-core` (8 end-to-end tests at step A3, about 90 s on 4 cores; step B3 added a ninth, replacing an existing destination).
 The first test (source rows) and the last (damaged source) read the disc clips,
 which are not in the public repository: with `DTS2TRUEHD_NO_CLIPS=1`, as in CI,
 they are skipped when the clips are missing, and fail without it. The other six

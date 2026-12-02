@@ -88,17 +88,33 @@ fn work(queue: &Mutex<Queue>, tools: &Result<Tools, Error>) {
 pub fn read(tools: &Result<Tools, Error>, path: &std::path::Path) -> Probe {
     let tools = match tools {
         Ok(t) => t,
-        Err(e) => return Probe::Failed(e.to_string()),
+        Err(e) => return Probe::Failed { reason: e.to_string(), log: failure_log(path, e) },
     };
     match app_core::probe(tools, path) {
         Ok(info) => Probe::Ready(Box::new(Setup::new(info))),
-        Err(e) => Probe::Failed(failure_text(&e)),
+        Err(e) => Probe::Failed { reason: failure_text(&e), log: failure_log(path, &e) },
     }
 }
 
+/// What Show log says about a file that couldn't be read: the programs' own
+/// output, which is too long for the list.
+fn failure_log(path: &std::path::Path, e: &Error) -> String {
+    let detail = match e {
+        Error::Probe(detail) => detail.clone(),
+        other => other.to_string(),
+    };
+    format!(
+        "DTS2TrueHD {}\nSource: {}\n== Reading the file…\n{}\nFAILED: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        path.display(),
+        detail.trim_end(),
+        failure_text(e)
+    )
+}
+
 /// The Details text of a file that couldn't be read. The engine's message for
-/// an unreadable file carries the program's own output, which belongs in the
-/// log (step B3), not in the list.
+/// an unreadable file carries the program's own output, which belongs in
+/// Show log, not in the list.
 fn failure_text(e: &Error) -> String {
     match e {
         Error::NotMatroska(_) => "Not an MKV file".into(),

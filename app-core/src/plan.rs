@@ -38,6 +38,10 @@ pub struct Plan {
     /// In the order they are added; each lands right after its source track.
     pub new_tracks: Vec<NewTrack>,
     pub default_audio: DefaultAudio,
+    /// Replace a file that already exists at the destination. The old file
+    /// stays until the new one is finished and checked, then the new one
+    /// takes its place. Without it, an existing destination stops the job.
+    pub replace: bool,
 }
 
 /// How a job checks its result.
@@ -60,10 +64,33 @@ impl Default for Options {
     }
 }
 
+/// What the app adds to the file name unless Settings say otherwise.
+pub const DEFAULT_SUFFIX: &str = "(DTS2TrueHD)";
+
 /// "Movie (DTS2TrueHD).mkv" next to "Movie.mkv".
 pub fn default_destination(source: &Path) -> PathBuf {
+    destination_with_suffix(source, DEFAULT_SUFFIX)
+}
+
+/// "Movie <suffix>.mkv" next to "Movie.mkv" (the Settings' "Add to the file
+/// name"). An empty suffix gives "Movie.mkv", which the checks before Start
+/// refuse when it is the source itself.
+pub fn destination_with_suffix(source: &Path, suffix: &str) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    source.with_file_name(format!("{stem} (DTS2TrueHD).mkv"))
+    let suffix = suffix.trim();
+    if suffix.is_empty() {
+        source.with_file_name(format!("{stem}.mkv"))
+    } else {
+        source.with_file_name(format!("{stem} {suffix}.mkv"))
+    }
+}
+
+/// The name Windows Explorer gives the second copy of a file: "Movie (2).mkv",
+/// then "(3)" and so on; the first one for which `taken` is false.
+pub fn numbered_destination(destination: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let stem = destination.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = destination.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2u32..).map(|n| destination.with_file_name(format!("{stem} ({n}){ext}"))).find(|p| !taken(p)).expect("a free name")
 }
 
 /// "TrueHD 7.1", "FLAC 5.1".
@@ -80,6 +107,7 @@ impl Plan {
             destination: default_destination(&info.path),
             new_tracks: Vec::new(),
             default_audio: DefaultAudio::Unchanged,
+            replace: false,
         }
     }
 
@@ -148,7 +176,7 @@ impl Plan {
         if same_file(&self.destination, &self.source) {
             return Err(Error::DestinationIsSource);
         }
-        if self.destination.exists() {
+        if self.destination.exists() && !self.replace {
             return Err(Error::DestinationExists(self.destination.clone()));
         }
         let dir = parent_dir(&self.destination);
@@ -157,7 +185,8 @@ impl Plan {
         }
         let new = self.estimated_new_bytes(info);
         // The new file (source plus new tracks), the temporary tracks while
-        // the file is written, and some room to spare.
+        // the file is written, and some room to spare. A file being replaced
+        // stays until the new one is checked, so it frees nothing.
         let needed = info.file_size + 2 * new + 64 * 1024 * 1024;
         let available = fs4::available_space(&dir).map_err(|e| Error::io(&dir, e))?;
         if available < needed {

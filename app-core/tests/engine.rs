@@ -456,6 +456,47 @@ fn stop_leaves_no_files() {
     }
 }
 
+/// Replace (the app's "Destination already exists" dialog): the old file
+/// stays while the job runs, through a Stop, and is only swapped for the
+/// new one once that is written and checked.
+#[test]
+fn replace_keeps_the_old_file_until_the_new_one_is_checked() {
+    let Some(t) = tools() else { return };
+    let dir = workdir("replace");
+    let src = dir.join("fixture.mkv");
+    fs::copy(fixture(), &src).unwrap();
+    let info = probe(&t, &src).unwrap();
+    let dts = info.audio_tracks().next().unwrap().id;
+    let mut plan = Plan::new(&info);
+    plan.add(&info, dts, Target::Flac).unwrap();
+    fs::write(&plan.destination, b"the old file").unwrap();
+    assert!(matches!(plan.preflight(&info), Err(Error::DestinationExists(_))));
+    plan.replace = true;
+    plan.preflight(&info).unwrap();
+
+    // Stopped while checking: the old file is still there, nothing else is.
+    let cancel = CancelToken::new();
+    let c = cancel.clone();
+    let mut on_event = |e: Event| {
+        if matches!(e, Event::Stage(Stage::Checking, _)) {
+            c.cancel();
+        }
+    };
+    let err = run(&t, &info, &plan, &Options::default(), &cancel, &mut on_event).expect_err("stopped").error;
+    assert_eq!(err, Error::Cancelled);
+    assert_eq!(fs::read(&plan.destination).unwrap(), b"the old file");
+    assert_eq!(files_in(&dir), ["fixture (DTS2TrueHD).mkv", "fixture.mkv"]);
+
+    // Run to the end: the new file takes the old one's place.
+    let report = convert(&t, &info, &plan, &Options::default()).unwrap();
+    assert!(report.new_tracks[0].bit_exact);
+    assert!(report.log.contains("Replacing "), "{}", report.log);
+    let out = probe(&t, &plan.destination).unwrap();
+    assert_eq!(out.audio_tracks().count(), info.audio_tracks().count() + 1);
+    assert_eq!(files_in(&dir), ["fixture (DTS2TrueHD).mkv", "fixture.mkv"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn unicode_and_long_paths() {
     let Some(t) = tools() else { return };
