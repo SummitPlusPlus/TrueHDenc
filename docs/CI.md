@@ -1,6 +1,7 @@
 # CI rules
 
-One workflow, `.github/workflows/ci.yml`. Since 2026-12-01 the repository is
+Two workflows: `.github/workflows/ci.yml` checks and builds,
+`.github/workflows/release.yml` publishes releases (see Releases below). Since 2026-12-01 the repository is
 public, so GitHub's standard runners (Linux and Windows) cost nothing and have
 no monthly limit. The rules below keep runs short and avoid repeats; they no
 longer exist to save money.
@@ -12,7 +13,7 @@ longer exist to save money.
 | Push to a work branch | Nothing. Open a pull request (a push would only run the same checks twice). |
 | Pull request (opened, new commits) | Job **Rust (Linux)** always (format, Clippy, tests). The other jobs only when their files changed, see below. |
 | Push to `main` (a merge) | Everything except the dispatch-only jobs. Also keeps `main`'s caches warm, which every branch can read. |
-| Tag `thdenc-v*` | Everything, and the Windows release. |
+| CI passed on `main` | `release.yml`: publishes a release if the merge raised a version (see Releases). |
 | "Run workflow" | Everything; `full`, `long` and `soak` add the whole corpus, the two-hour stream and the 30-minute soak. |
 | Changes to `docs/**` or `*.md` only | Nothing (except `docs/research/baseline-*`, which the harness reads). |
 
@@ -47,6 +48,42 @@ A job added to the workflow says which group it belongs to:
 ```
 
 and gets a `timeout-minutes`, so a hung step can't hold a runner for six hours.
+
+## Releases
+
+GitHub publishes the releases; nobody pushes a tag. Cloud sessions can't push
+tags anyway (`docs/research/cloud-tag-push.md`).
+
+1. A thread raises the version and adds a `## x.y.z` section to the
+   CHANGELOG, in one pull request. For thdenc: `version` in
+   `encoder/thdenc-cli/Cargo.toml` and `encoder/thdenc/Cargo.toml` (and the
+   two entries in `Cargo.lock`), and `encoder/CHANGELOG.md`. The section
+   becomes the release notes, so write it for the people who download it.
+2. The pull request is merged into `main`, and CI runs on the merge.
+3. When that CI run passes, `release.yml` reads the version
+   (`scripts/release.py`). If the tag `thdenc-v<version>` already exists,
+   it stops: the version didn't change. Otherwise it takes the zip that CI
+   built and tested on that very commit (the Windows build that wrote the
+   same bytes as Linux), creates the tag on the commit with `GITHUB_TOKEN`
+   and publishes the release `thdenc <version> for Windows x64` with the
+   zip `thdenc-v<version>-windows-x64.zip`.
+
+Guards: the release only goes on a commit on `main` whose CI run passed,
+never on one whose `tests/reference/` holds disc clips (so never on
+`476f052` or anything else from before the history rewrite of 2026-12-01),
+and fails if the CHANGELOG has no section for the version. Job **Rust
+(Linux)** runs `scripts/release.py check` on every pull request, so a
+version without its CHANGELOG section (or two Cargo.toml files that
+disagree) fails before the merge.
+
+If a release fails after CI passed (say GitHub was down), "Run workflow" on
+`release.yml` retries it for the newest successful CI run on `main`. A merge
+that doesn't change a version releases nothing, and a docs-only merge doesn't
+run CI at all.
+
+The app (DTS2TrueHD) joins later, with its own entry in `scripts/release.py`
+(`app/Cargo.toml`, `app/CHANGELOG.md`, tags `app-v<version>`) and its own job
+in `release.yml`, once Chris gives the GO for app releases.
 
 ## Caches
 

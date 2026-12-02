@@ -1,7 +1,7 @@
 [package]
 name = "thdenc"
 description = "Dolby TrueHD (MLP FBA) encoder, written clean-room from public sources"
-version.workspace = true
+version = "0.1.0"   # release version: scripts/release.py, encoder/CHANGELOG.md
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

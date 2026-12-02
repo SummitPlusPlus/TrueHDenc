@@ -5,7 +5,8 @@
 # request the jobs below only run when their files changed (job "Rust
 # (Linux)" works that out). Nothing runs for changes to docs alone. The
 # Windows app's checks, build and zip (job "App (Windows)"); the Windows
-# build, zipped as thdenc-windows-x64 (a release on a thdenc-v* tag), which
+# build, zipped as thdenc-windows-x64 (release.yml publishes it when a merge
+# raises thdenc's version), which
 # must write the same bytes as the Linux build on the corpus (step 8); and
 # the harness on the quick sets (stress, awkward lengths, layouts) with every
 # encoder. tests/gate.py then fails the run if a case of our own encoder
@@ -27,7 +28,6 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["thdenc-v*"]
     paths: &code
       - "**"
       - "!docs/**"
@@ -59,7 +59,7 @@ permissions:
 
 jobs:
   # Also the switchboard: its outputs say which groups of jobs the change
-  # needs. On a push, a tag or "Run workflow" every group runs.
+  # needs. On a push or "Run workflow" every group runs.
   rust-linux:
     name: Rust (Linux)
     runs-on: ubuntu-latest
@@ -126,6 +126,8 @@ jobs:
           workspaces: |
             . -> target
             tools/thdcheck -> target
+      - name: Release versions agree with the CHANGELOGs (scripts/release.py)
+        run: python3 scripts/release.py check
       - name: Format
         run: |
           cargo fmt --all --check
@@ -191,8 +193,6 @@ jobs:
     needs: [same-bytes-linux]
     runs-on: windows-latest
     timeout-minutes: 40
-    permissions:
-      contents: write   # the release on a thdenc-v* tag
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -212,7 +212,8 @@ jobs:
       - name: The program starts
         run: target/release/thdenc.exe --version
       # thdenc.exe for Windows x64 as a zip (encoder step 8). Every run keeps
-      # it as an artifact; a tag thdenc-v* also publishes it as a release.
+      # it as an artifact; release.yml publishes the one of a merge into main
+      # that raises thdenc's version.
       - name: Zip
         shell: pwsh
         run: |
@@ -243,15 +244,6 @@ jobs:
           path: out
       - name: Same bytes as the Linux build, on 1 thread and on all
         run: python scripts/same-bytes.py target/release/thdenc.exe out/samples out/windows.txt --expect out/linux.txt --jobs 2
-      - if: startsWith(github.ref, 'refs/tags/thdenc-v')
-        name: Publish the release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $zip = "out/thdenc-${{ github.ref_name }}-windows-x64.zip"
-          Copy-Item $env:ZIP $zip
-          gh release create "${{ github.ref_name }}" $zip --title "thdenc ${{ github.ref_name }} for Windows x64" --notes "thdenc.exe (encoder) and thdcheck.exe (strict checker), built by CI from ${{ github.sha }}. The Linux build writes the same bytes on the test corpus."
 
   # The Windows app (docs/APP-PLAN.md, step A1): lint and tests, the release
   # build, a start on the runner with each Slint renderer (time to the first
