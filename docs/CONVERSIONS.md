@@ -217,6 +217,7 @@ Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+ Atmos, A
   mkvmerge adds and still requires the language itself to be unchanged.
   Verified by the engine test `legacy_language_tags_only`: an FFmpeg-made
   copy of the fixture (eng / ger / und, no BCP 47 tags) gets a TrueHD track
-  with the full bit-for-bit and packet-by-packet copy checks; it failed with
-  0.1.0's exact message before the fix. No mark changed: what decodes and
+  with the app's default settings (bit-for-bit check of the new track); it
+  failed with 0.1.0's exact message before the fix (with FFmpeg n9.1 and
+  mkvmerge 82 on Linux, and the shipped Windows tools on CI). No mark changed: what decodes and
   encodes is the same, only files of this kind no longer stop.

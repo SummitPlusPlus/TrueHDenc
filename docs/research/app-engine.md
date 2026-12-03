@@ -127,6 +127,17 @@ that ends them with the app, and are killed within about 50 ms of Stop.
   tag too when the source has one; a tag mkvmerge added to a source without
   one is accepted (engine test `legacy_language_tags_only`, unit test
   `language_check_accepts_the_bcp47_tag_mkvmerge_adds`).
+- **mkvmerge rewrites FFmpeg-made HEVC** (found 2026-12-03 with the same
+  test). Remuxing an MKV whose HEVC track FFmpeg wrote, mkvmerge (82 and
+  102.0) makes the first packet bigger (x265 test stream: 3687 to 6077
+  bytes; it puts the parameter sets into it) and writes block durations
+  that differ from FFmpeg's (42 ms frames read as 167 ms). Payloads of the
+  other packets and every timestamp stay the same. HEVC that mkvmerge wrote
+  (MakeMKV-style rips, raw `.hevc` muxed by mkvmerge) and FFmpeg-made H.264
+  with B-frames come through packet for packet. So the optional copy check
+  ("Also check video, subtitles, chapters and attachments") stops
+  FFmpeg-made HEVC files with "Track 0 changed at packet 0"; with default
+  settings they convert. Open in `docs/TODO.md`.
 - FFmpeg gives the last chapter the file's length as its end when the chapter
   has none, so the new file (a frame longer) shows a later end; the check
   ignores the last chapter's end.

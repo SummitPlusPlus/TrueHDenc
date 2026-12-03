@@ -66,11 +66,16 @@ The project's open work. Tick an item off in the same PR that finishes it.
       carry only the legacy language code ("Track 0 changed: language", Chris's
       first real files); it now accepts the BCP 47 tag mkvmerge adds.
       `docs/research/app-engine.md` §3.
-- [ ] Engine test `damaged_source_stops_with_the_time` fails in cloud sessions with
-      Ubuntu's FFmpeg 6 (the damaged DTS clip decodes to 0:30 without an error, so the
-      length check stops it instead). It passes only with our FFmpeg build; CI skips it
-      (no clips). Run the clip tests with `DTS2TRUEHD_FFMPEG`/`DTS2TRUEHD_FFPROBE` set to
-      our build, or make the test accept either stop. Found 2026-12-03, also on main.
+- [ ] Copy check and FFmpeg-made HEVC: mkvmerge puts the parameter sets into the first
+      packet and writes its own block durations, so "Also check video, subtitles,
+      chapters and attachments" stops such files at packet 0 (default settings convert
+      them). Decide with Chris: accept exactly this mkvmerge change in the check (strip
+      parameter-set NAL units before comparing packet 0, ignore video block durations),
+      or tell the user the file was made by another tool. `docs/research/app-engine.md` §3.
+- [ ] Run the clip-based engine tests with our FFmpeg build (`DTS2TRUEHD_FFMPEG`,
+      `DTS2TRUEHD_FFPROBE`): with Ubuntu's FFmpeg 6 `damaged_source_stops_with_the_time`
+      fails (the damaged clip decodes without an error); with ours all pass. Found
+      2026-12-03.
 - [ ] Code-signing certificate (optional, costs money): would stop SmartScreen's
       "Windows protected your PC" on first start. Ask Chris before buying one.
 - [ ] When Slint or skia-bindings are updated: check whether rust-skia publishes a

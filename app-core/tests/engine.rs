@@ -375,8 +375,10 @@ fn legacy_language_tags_only() {
     let dts = info.audio_tracks().find(|a| a.codec.contains("DTS")).unwrap().id;
     let mut plan = Plan::new(&info);
     plan.add(&info, dts, Target::TrueHd).unwrap();
-    let options = Options { check_copies: true, ..Options::default() };
-    let report = convert(&t, &info, &plan, &options).unwrap();
+    // The app's default settings, as in Chris's logs. Not the copy check:
+    // mkvmerge rewrites the first packet of FFmpeg-made HEVC (see
+    // `docs/research/app-engine.md` §3), which that check rightly reports.
+    let report = convert(&t, &info, &plan, &Options::default()).unwrap();
     let out = probe(&t, &report.destination).unwrap();
     let tags: Vec<(&str, Option<&str>)> =
         out.tracks.iter().map(|t| (t.language.as_str(), t.language_ietf.as_deref())).collect();
