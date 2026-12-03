@@ -62,6 +62,15 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [ ] Real-movie Arc test (APP-PLAN 5.3, includes the fidelity check of 5.2): Chris
       runs `/mnt/project-files/app-release/RESULT-SHEET.md` with the release zip and
       sends back the sheet and the app's `data\logs`. A fail gets fixed in 0.1.1.
+- [x] App 0.1.1 (2026-12-03): the check after writing stopped every MKV whose tracks
+      carry only the legacy language code ("Track 0 changed: language", Chris's
+      first real files); it now accepts the BCP 47 tag mkvmerge adds.
+      `docs/research/app-engine.md` §3.
+- [ ] Engine test `damaged_source_stops_with_the_time` fails in cloud sessions with
+      Ubuntu's FFmpeg 6 (the damaged DTS clip decodes to 0:30 without an error, so the
+      length check stops it instead). It passes only with our FFmpeg build; CI skips it
+      (no clips). Run the clip tests with `DTS2TRUEHD_FFMPEG`/`DTS2TRUEHD_FFPROBE` set to
+      our build, or make the test accept either stop. Found 2026-12-03, also on main.
 - [ ] Code-signing certificate (optional, costs money): would stop SmartScreen's
       "Windows protected your PC" on first start. Ask Chris before buying one.
 - [ ] When Slint or skia-bindings are updated: check whether rust-skia publishes a

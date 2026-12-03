@@ -349,6 +349,41 @@ fn everything_else_is_copied_unchanged() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A source written by FFmpeg, which stores only the legacy ISO 639-2
+/// language of each track. mkvmerge adds the BCP 47 tag (eng -> en) to every
+/// track it copies; the check must accept that and still see the language as
+/// unchanged (app 0.1.0 stopped every such file with "Track 0 changed:
+/// language").
+#[test]
+fn legacy_language_tags_only() {
+    let Some(t) = tools() else { return };
+    let dir = workdir("legacy-lang");
+    let src = dir.join("from ffmpeg.mkv");
+    check(
+        &t,
+        Command::new(&t.ffmpeg)
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(fixture())
+            .args(["-map", "0:v:0", "-map", "0:a:0", "-map", "0:a:1", "-c", "copy", "-map_chapters", "-1"])
+            .args(["-metadata:s:0", "language=eng", "-metadata:s:1", "language=ger", "-metadata:s:2", "language=und"])
+            .arg(&src),
+    );
+    let info = probe(&t, &src).unwrap();
+    let tags: Vec<(&str, Option<&str>)> =
+        info.tracks.iter().map(|t| (t.language.as_str(), t.language_ietf.as_deref())).collect();
+    assert_eq!(tags, [("eng", None), ("ger", None), ("und", None)]);
+    let dts = info.audio_tracks().find(|a| a.codec.contains("DTS")).unwrap().id;
+    let mut plan = Plan::new(&info);
+    plan.add(&info, dts, Target::TrueHd).unwrap();
+    let options = Options { check_copies: true, ..Options::default() };
+    let report = convert(&t, &info, &plan, &options).unwrap();
+    let out = probe(&t, &report.destination).unwrap();
+    let tags: Vec<(&str, Option<&str>)> =
+        out.tracks.iter().map(|t| (t.language.as_str(), t.language_ietf.as_deref())).collect();
+    assert_eq!(tags, [("eng", Some("en")), ("ger", Some("de")), ("ger", Some("de")), ("und", Some("und"))]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A 16 × 16 grey JPEG, as small as FFmpeg writes one.
 const COVER_JPEG: &str = concat!(
     "ffd8ffe000104a46494600010200000100010000fffe00104c61766336302e33312e31303200ffdb004300083e3e493e",

@@ -1,7 +1,7 @@
 [package]
 name = "dts2truehd"
 description = "Windows app that adds Dolby TrueHD or FLAC tracks to MKV files (docs/APP-PLAN.md)"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 # Slint 1.19 needs Rust 1.95.
 rust-version = "1.95"

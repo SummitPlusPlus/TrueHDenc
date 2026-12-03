@@ -114,6 +114,19 @@ that ends them with the app, and are killed within about 50 ms of Stop.
 - **PCM in Matroska has no channel mask**, so FFmpeg reports "6 channels"
   without a layout. The engine takes the WAVE default (mono, stereo, 5.1, 7.1)
   as Matroska's PCM uses it; other counts get no TrueHD offer.
+- **mkvmerge adds a BCP 47 language tag to every track it copies** (app
+  0.1.1, 2026-12-03). Matroska has the legacy ISO 639-2 `Language` ("eng")
+  and `LanguageBCP47` ("en"). FFmpeg and older muxers write only the legacy
+  element; mkvmerge (82 on Linux and 102.0 on Windows, Chris's logs) writes
+  both, deriving the tag from the same language: eng becomes eng + en, ger
+  becomes ger + de, und becomes und + und. App 0.1.0 compared both fields as
+  they were, so every such file stopped with "Track 0 (AVC/H.264/MPEG-4p10)
+  changed: language" (track 0 only because it is checked first). The test
+  sources were all written by mkvmerge, so they had both fields and never
+  showed it. The check now requires the legacy code to match, and the BCP 47
+  tag too when the source has one; a tag mkvmerge added to a source without
+  one is accepted (engine test `legacy_language_tags_only`, unit test
+  `language_check_accepts_the_bcp47_tag_mkvmerge_adds`).
 - FFmpeg gives the last chapter the file's length as its end when the chapter
   has none, so the new file (a frame longer) shows a later end; the check
   ignores the last chapter's end.
