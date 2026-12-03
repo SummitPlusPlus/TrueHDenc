@@ -797,7 +797,7 @@ jobs:
           mkvmerge --version
           cargo test --release -p app-core -- --nocapture 2>&1 | tee app-engine.log
           { echo '## App engine (Linux)'; echo '```'; grep -E 'bit for bit|^test |Can.t encode|Encoding stopped|test result' app-engine.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          grep -q 'test result: ok. 10 passed' app-engine.log
+          grep -q 'test result: ok. 11 passed' app-engine.log
 
   app-engine-windows:
     name: App engine (Windows, the tools the app ships)
@@ -822,7 +822,7 @@ jobs:
           $env:DTS2TRUEHD_FFPROBE = "$PWD\out\tools\ffprobe.exe"
           $env:DTS2TRUEHD_MKVMERGE = "$PWD\out\tools\mkvmerge.exe"
           cargo test --release -p app-core -- --nocapture 2>&1 | Tee-Object app-engine.log
-          $ok = Select-String -Path app-engine.log -Pattern 'test result: ok. 10 passed' -Quiet
+          $ok = Select-String -Path app-engine.log -Pattern 'test result: ok. 11 passed' -Quiet
           "## App engine (Windows)`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
           Select-String -Path app-engine.log -Pattern 'bit for bit|^test |encode|Encoding stopped|test result' | ForEach-Object { $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY
