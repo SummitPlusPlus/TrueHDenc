@@ -711,7 +711,7 @@ impl<'a> Job<'a> {
                     if o.codec != s.codec || o.kind != s.kind {
                         return Err(what(&format!("codec {} instead of {}", o.codec, s.codec)));
                     }
-                    if o.language != s.language || o.language_ietf != s.language_ietf {
+                    if !same_language(s, o) {
                         return Err(what("language"));
                     }
                     if o.name != s.name {
@@ -1158,6 +1158,23 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Whether a copied track kept its language.
+///
+/// Matroska has two language elements: the legacy ISO 639-2 `Language`
+/// ("eng") and `LanguageBCP47` ("en-US"). Files from FFmpeg and older muxers
+/// carry only the legacy one; mkvmerge always writes both, deriving the BCP 47
+/// tag from the same language it writes as the legacy code (eng -> en,
+/// und -> und). So when the source has no BCP 47 tag, a matching legacy code
+/// shows the language is unchanged, whatever BCP 47 tag mkvmerge added. When
+/// the source has one, both must match exactly.
+fn same_language(src: &Track, out: &Track) -> bool {
+    same_language_tags((&src.language, src.language_ietf.as_deref()), (&out.language, out.language_ietf.as_deref()))
+}
+
+fn same_language_tags(src: (&str, Option<&str>), out: (&str, Option<&str>)) -> bool {
+    out.0 == src.0 && src.1.is_none_or(|tag| out.1 == Some(tag))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1172,5 +1189,20 @@ mod tests {
     fn truehd_layout_names() {
         assert_eq!(layout_desc(thdenc::Layout::Surround71), "FL+FR+FC+LFE+BL+BR+SL+SR");
         assert_eq!(layout_desc(thdenc::Layout::Surround51), "FL+FR+FC+LFE+SL+SR");
+    }
+
+    #[test]
+    fn language_check_accepts_the_bcp47_tag_mkvmerge_adds() {
+        // Source written by FFmpeg: legacy element only.
+        assert!(same_language_tags(("eng", None), ("eng", Some("en"))));
+        assert!(same_language_tags(("und", None), ("und", Some("und"))));
+        assert!(same_language_tags(("ger", None), ("ger", None)));
+        // ...but the legacy code itself must not change.
+        assert!(!same_language_tags(("eng", None), ("ger", Some("de"))));
+        assert!(!same_language_tags(("eng", None), ("und", Some("und"))));
+        // Source with a BCP 47 tag: both must match exactly.
+        assert!(same_language_tags(("spa", Some("es-419")), ("spa", Some("es-419"))));
+        assert!(!same_language_tags(("spa", Some("es-419")), ("spa", Some("es"))));
+        assert!(!same_language_tags(("spa", Some("es-419")), ("spa", None)));
     }
 }

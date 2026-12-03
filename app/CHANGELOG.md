@@ -4,6 +4,15 @@ Each version has a `## x.y.z` section. Merging a pull request that raises the
 version in `app/Cargo.toml` and adds its section here publishes the release
 `app-vx.y.z`; the section becomes the release notes (`docs/CI.md`, Releases).
 
+## 0.1.1
+
+- Fixed: files whose tracks only carry the old three-letter language code
+  (MKVs made with FFmpeg and some other tools) stopped after writing with
+  "Track 0 (...) changed: language. Nothing was saved." mkvmerge adds the
+  newer language tag (for example "en" next to "eng") to every track it
+  copies; the check now accepts that and still makes sure the language
+  itself is unchanged.
+
 ## 0.1.0
 
 First release of DTS2TrueHD for Windows x64: a portable app that adds Dolby
