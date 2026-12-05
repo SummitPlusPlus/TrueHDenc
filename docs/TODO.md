@@ -76,6 +76,13 @@ The project's open work. Tick an item off in the same PR that finishes it.
       `DTS2TRUEHD_FFPROBE`): with Ubuntu's FFmpeg 6 `damaged_source_stops_with_the_time`
       fails (the damaged clip decodes without an error); with ours all pass. Found
       2026-12-03.
+- [ ] Leave the original track out of the new file (Chris asked for the plan 2026-12-05
+      after "Planes 2" nearly doubled in size): per-track Remove / Keep on source rows that
+      have a new track, off by default, bit-for-bit check forced for those tracks, the
+      default moves to the new track. Plus a tooltip on Add FLAC / Add TrueHD for plain
+      lossy DTS (sounds the same, about 3 times larger). FLAC stays a choice, not the
+      suggested target (only 3 to 5 % smaller than our TrueHD). Plan and measurements:
+      `docs/research/drop-original-track.md`. Waits for Chris's GO.
 - [ ] Code-signing certificate (optional, costs money): would stop SmartScreen's
       "Windows protected your PC" on first start. Ask Chris before buying one.
 - [ ] When Slint or skia-bindings are updated: check whether rust-skia publishes a
