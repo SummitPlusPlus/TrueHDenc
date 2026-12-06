@@ -217,6 +217,13 @@ GO phase 3 ─ C1 ─ real-movie Arc test ─ app-v0.1.0
    Vision or HDR where the source had it. A result sheet in the style of the
    earlier tests comes with the release.
 
+## 5b. Later plans (each waits for its own GO)
+
+- **Dolby target per kind of DTS** (2026-12-05): Chris's chain plays no DTS at all.
+  DTS-HD MA / DTS:X / HRA 7.1 → TrueHD; lossy DTS (5.1 core, DTS-ES, 96/24, Express,
+  HRA 5.1) → Dolby Digital Plus (E-AC-3) 5.1. `docs/research/dolby-targets-per-dts-type.md`.
+- **Leave the original track out** (2026-12-05): `docs/research/drop-original-track.md`.
+
 ## 6. Questions for Chris with the GO
 
 1. **GO for phase 1** (A1, A2, A3)? Phases 2 and 3 would wait for their own GO,

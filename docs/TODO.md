@@ -78,11 +78,20 @@ The project's open work. Tick an item off in the same PR that finishes it.
       2026-12-03.
 - [ ] Leave the original track out of the new file (Chris asked for the plan 2026-12-05
       after "Planes 2" nearly doubled in size): per-track Remove / Keep on source rows that
-      have a new track, off by default, bit-for-bit check forced for those tracks, the
-      default moves to the new track. Plus a tooltip on Add FLAC / Add TrueHD for plain
-      lossy DTS (sounds the same, about 3 times larger). FLAC stays a choice, not the
-      suggested target (only 3 to 5 % smaller than our TrueHD). Plan and measurements:
-      `docs/research/drop-original-track.md`. Waits for Chris's GO.
+      have a new track, off by default, check forced for those tracks, the default
+      moves to the new track. FLAC stays a choice, not the suggested target (only 3 to
+      5 % smaller than our TrueHD). Plan and measurements:
+      `docs/research/drop-original-track.md` (its "Arc plays plain DTS" tooltip was
+      dropped 2026-12-05: Chris's chain plays no DTS). Build after the item below.
+      Waits for Chris's GO.
+- [ ] Offer the sensible Dolby target for each kind of DTS (Chris 2026-12-05: plain
+      DTS → TrueHD is overkill, DTS-HD MA → TrueHD is required): new Add E-AC-3 (Dolby
+      Digital Plus 5.1, 640 to 1024 kbit/s, FFmpeg's encoder) suggested for DTS 5.1,
+      DTS-ES, DTS 96/24, DTS Express and HRA 5.1; TrueHD suggested for DTS-HD MA,
+      DTS:X and HRA 7.1; DTS kinds told apart by ffprobe's profile; sound check instead
+      of bit for bit for E-AC-3 tracks; 256-sample encoder delay compensated; `eac3`
+      encoder enabled in our FFmpeg build; Arc check kit for DD+ on Chris's chain.
+      Plan: `docs/research/dolby-targets-per-dts-type.md`. Waits for Chris's GO.
 - [ ] Code-signing certificate (optional, costs money): would stop SmartScreen's
       "Windows protected your PC" on first start. Ask Chris before buying one.
 - [ ] When Slint or skia-bindings are updated: check whether rust-skia publishes a
