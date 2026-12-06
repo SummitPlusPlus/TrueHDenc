@@ -11,17 +11,19 @@
 
 mod engine;
 mod error;
+mod fold;
 mod layout;
 mod offer;
 mod plan;
 mod probe;
 mod process;
+mod sound;
 mod tools;
 
-pub use engine::{run, Event, Failure, NewTrackReport, Progress, Report, Stage};
+pub use engine::{run, Event, Failure, NewTrackReport, Progress, Report, SoundSummary, Stage};
 pub use error::{clock, size, Error};
 pub use layout::ChannelLayout;
-pub use offer::{offer, Offer, Target, Unavailable};
+pub use offer::{offer, rate_label, Format, Offer, Target, Unavailable};
 pub use plan::{
     default_destination, default_name, destination_with_suffix, numbered_destination, DefaultAudio, NewTrack, Options,
     Plan, DEFAULT_SUFFIX,

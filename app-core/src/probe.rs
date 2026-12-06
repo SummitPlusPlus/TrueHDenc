@@ -37,8 +37,15 @@ pub enum SourceKind {
     DtsX,
     /// DTS-HD High Resolution (lossy).
     DtsHdHra,
-    /// DTS core, DTS-ES, DTS 96/24, DTS Express (lossy).
+    /// DTS core (lossy), DTS-ES Matrix included (it reads as plain DTS).
     Dts,
+    /// DTS-ES Discrete 6.1: a 5.1 core (the disc's own 5.1 downmix) and the
+    /// back centre as an extension (lossy).
+    DtsEs,
+    /// DTS 96/24: a 48 kHz core and an extension above 24 kHz (lossy).
+    Dts9624,
+    /// DTS Express: low-rate secondary audio, usually commentary (lossy).
+    DtsExpress,
     /// Dolby TrueHD without Atmos.
     TrueHd,
     /// Dolby TrueHD with Atmos: the 7.1 (or 5.1) presentation can be decoded.
@@ -62,6 +69,9 @@ impl SourceKind {
                 p if p.starts_with("DTS-HD MA + DTS:X") => SourceKind::DtsX,
                 "DTS-HD MA" => SourceKind::DtsHdMa,
                 "DTS-HD HRA" => SourceKind::DtsHdHra,
+                "DTS-ES" => SourceKind::DtsEs,
+                "DTS 96/24" => SourceKind::Dts9624,
+                "DTS Express" => SourceKind::DtsExpress,
                 _ => SourceKind::Dts,
             },
             "truehd" if profile.contains("Atmos") => SourceKind::TrueHdAtmos,
@@ -81,6 +91,9 @@ impl SourceKind {
             SourceKind::DtsX => "DTS:X",
             SourceKind::DtsHdHra => "DTS-HD HRA",
             SourceKind::Dts => "DTS",
+            SourceKind::DtsEs => "DTS-ES",
+            SourceKind::Dts9624 => "DTS 96/24",
+            SourceKind::DtsExpress => "DTS Express",
             SourceKind::TrueHd => "Dolby TrueHD",
             SourceKind::TrueHdAtmos => "Dolby TrueHD Atmos",
             SourceKind::Eac3 { atmos: false } => "Dolby Digital Plus",
@@ -95,7 +108,30 @@ impl SourceKind {
     /// Whether FFmpeg's DTS decoder needs `-flags bitexact` (fixed point,
     /// integer output) for this source.
     pub(crate) fn is_dts(self) -> bool {
-        matches!(self, SourceKind::DtsHdMa | SourceKind::DtsX | SourceKind::DtsHdHra | SourceKind::Dts)
+        matches!(
+            self,
+            SourceKind::DtsHdMa
+                | SourceKind::DtsX
+                | SourceKind::DtsHdHra
+                | SourceKind::Dts
+                | SourceKind::DtsEs
+                | SourceKind::Dts9624
+                | SourceKind::DtsExpress
+        )
+    }
+
+    /// Whether the track holds the audio exactly (DTS-HD MA, TrueHD, FLAC,
+    /// PCM): a lossy copy of it loses something, a lossless one nothing.
+    pub fn is_lossless(self) -> bool {
+        matches!(
+            self,
+            SourceKind::DtsHdMa
+                | SourceKind::DtsX
+                | SourceKind::TrueHd
+                | SourceKind::TrueHdAtmos
+                | SourceKind::Flac
+                | SourceKind::Pcm
+        )
     }
 }
 
@@ -114,6 +150,17 @@ pub struct AudioInfo {
     pub bit_depth: Option<u8>,
     /// FFmpeg's decoded sample format ("s32p", "fltp").
     pub sample_fmt: String,
+    /// The track's bitrate in bit/s: what mkvmerge counted while writing it
+    /// (the `BPS` statistics tag), else what the codec header says.
+    pub bit_rate: Option<u32>,
+}
+
+impl AudioInfo {
+    /// Floating-point samples (PCM float; lossy codecs FFmpeg decodes to
+    /// float have no bit depth either and aren't converted).
+    pub fn is_float(&self) -> bool {
+        matches!(self.sample_fmt.as_str(), "flt" | "fltp" | "dbl" | "dblp")
+    }
 }
 
 /// One track of the source file.
@@ -278,8 +325,14 @@ fn parse(path: &Path, file_size: u64, mkv: &Value, ff: &Value) -> Result<MediaIn
                 _ => None,
             };
             let bits = num(&st["bits_per_raw_sample"]).map(|b| b as u8).filter(|&b| b > 0).or(fmt_bits);
+            // mkvmerge's statistics tag: "BPS", or "BPS-eng" from older muxers.
+            let bps = st["tags"].as_object().and_then(|tags| {
+                tags.iter().find(|(k, _)| k.as_str() == "BPS" || k.starts_with("BPS-")).and_then(|(_, v)| num(v))
+            });
+            let bit_rate = bps.or_else(|| num(&st["bit_rate"])).filter(|&b| b > 0.0).map(|b| b as u32);
             AudioInfo {
                 source: SourceKind::of(&codec_name, &profile),
+                bit_rate,
                 layout: ChannelLayout::parse(st["channel_layout"].as_str().unwrap_or(""), channels),
                 sample_rate: num(&st["sample_rate"]).unwrap_or(0.0) as u32,
                 bit_depth: bits,

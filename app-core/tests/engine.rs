@@ -99,28 +99,34 @@ fn wrap_mkv(t: &Tools, src: &Path, dst: &Path) {
 
 struct Row {
     clip: &'static str,
-    truehd: bool,
-    flac: bool,
+    /// The format list, recommended first.
+    offers: &'static [Target],
     layout: &'static str,
 }
 
+const LOSSLESS_FIRST: &[Target] = &[Target::TrueHd, Target::Eac3, Target::Ac3, Target::Flac];
+const LOSSY_FIRST: &[Target] = &[Target::Eac3, Target::Ac3, Target::TrueHd, Target::Flac];
+
 /// The source rows of docs/CONVERSIONS.md that have a real clip.
 const ROWS: &[Row] = &[
-    Row { clip: "sample_7.1_DTS-HD-MA.mka", truehd: true, flac: true, layout: "7.1" },
-    Row { clip: "sample_7.1_DTS-HD-MA_DTS-X.mka", truehd: true, flac: true, layout: "7.1" },
-    Row { clip: "sample_7.1_DTS-HD-HRA.mka", truehd: true, flac: true, layout: "7.1" },
-    Row { clip: "sample_5.1_DTS.mka", truehd: true, flac: true, layout: "5.1" },
-    Row { clip: "sample_7.1_TrueHD.mka", truehd: false, flac: true, layout: "7.1" },
-    Row { clip: "sample_7.1_MLP_FBA_TrueHD_Atmos.mka", truehd: false, flac: true, layout: "7.1" },
-    Row { clip: "sample_7.1_EAC3_DDPlus_384k.mka", truehd: false, flac: false, layout: "7.1" },
-    Row { clip: "sample_5.1_EAC3_DDPlus_192k.mka", truehd: false, flac: false, layout: "5.1" },
-    Row { clip: "sample_7.1_EAC3_DDPlus_Atmos_JOC16_1280k_a.mka", truehd: false, flac: false, layout: "7.1" },
-    Row { clip: "sample_5.1_EAC3_DDPlus_Atmos_JOC12_448k_a.mka", truehd: false, flac: false, layout: "5.1" },
-    Row { clip: "sample_5.1_AC3_SurroundEX_flagged_640k.ac3", truehd: false, flac: false, layout: "5.1" },
+    Row { clip: "sample_7.1_DTS-HD-MA.mka", offers: LOSSLESS_FIRST, layout: "7.1" },
+    Row { clip: "sample_7.1_DTS-HD-MA_DTS-X.mka", offers: LOSSLESS_FIRST, layout: "7.1" },
+    Row { clip: "sample_7.1_DTS-HD-HRA.mka", offers: LOSSLESS_FIRST, layout: "7.1" },
+    Row { clip: "sample_5.1_DTS.mka", offers: LOSSY_FIRST, layout: "5.1" },
+    Row { clip: "sample_7.1_TrueHD.mka", offers: &[], layout: "7.1" },
+    Row { clip: "sample_7.1_MLP_FBA_TrueHD_Atmos.mka", offers: &[], layout: "7.1" },
+    Row { clip: "sample_7.1_EAC3_DDPlus_384k.mka", offers: &[], layout: "7.1" },
+    Row { clip: "sample_5.1_EAC3_DDPlus_192k.mka", offers: &[], layout: "5.1" },
+    Row { clip: "sample_7.1_EAC3_DDPlus_Atmos_JOC16_1280k_a.mka", offers: &[], layout: "7.1" },
+    Row { clip: "sample_5.1_EAC3_DDPlus_Atmos_JOC12_448k_a.mka", offers: &[], layout: "5.1" },
+    Row { clip: "sample_5.1_AC3_SurroundEX_flagged_640k.ac3", offers: &[], layout: "5.1" },
 ];
 
+/// Every format each clip offers, all in one new file: the lossless ones
+/// bit for bit, E-AC-3 and AC-3 through the sound check (and, apart from
+/// the engine, FFmpeg's decode of them close to the source's).
 #[test]
-fn every_source_row_gives_its_new_tracks_bit_for_bit() {
+fn every_source_row_gives_its_new_tracks() {
     let Some(t) = tools() else { return };
     if !clips_present() {
         return;
@@ -138,57 +144,83 @@ fn every_source_row_gives_its_new_tracks_bit_for_bit() {
         let info = probe(&t, &src).unwrap_or_else(|e| panic!("{}: {e}", row.clip));
         let track = info.audio_tracks().next().unwrap().clone();
         let o = offer(&track).unwrap();
-        assert_eq!(o.truehd.is_ok(), row.truehd, "{}: TrueHD offer {:?}", row.clip, o.truehd);
-        assert_eq!(o.flac.is_ok(), row.flac, "{}: FLAC offer {:?}", row.clip, o.flac);
-        if !row.truehd && !row.flac {
+        let got: Vec<Target> = o.formats.iter().map(|f| f.target).collect();
+        assert_eq!(got, row.offers, "{}: {:?}", row.clip, o.missing);
+        if row.offers.is_empty() {
+            let why = o.reason().unwrap().to_string();
+            assert!(why.ends_with("plays on the soundbar as it is. A copy would only be bigger."), "{why}");
             continue;
         }
         let mut plan = Plan::new(&info);
         plan.destination = dir.join(format!("{} (DTS2TrueHD).mkv", row.clip));
-        for (on, target) in [(row.truehd, Target::TrueHd), (row.flac, Target::Flac)] {
-            if on {
-                plan.add(&info, track.id, target).unwrap();
-            }
+        for &target in row.offers {
+            plan.add(&info, track.id, target).unwrap();
         }
         let report = convert(&t, &info, &plan, &Options::default()).unwrap_or_else(|e| panic!("{}: {e}", row.clip));
-        assert!(report.new_tracks.iter().all(|n| n.bit_exact));
 
         // Independently of the engine: FFmpeg's md5 of the source track and
-        // of each new track in the new file.
+        // of each lossless new track in the new file.
         let bitexact = track.audio.as_ref().unwrap().source.name().starts_with("DTS");
         let want = decoded_md5(&t, &src, track.ffmpeg_index, bitexact);
         let out = probe(&t, &report.destination).unwrap();
         assert_eq!(out.tracks.len(), info.tracks.len() + plan.new_tracks.len());
         for n in &report.new_tracks {
-            let o = out.track(n.id).unwrap();
-            let a = o.audio.as_ref().unwrap();
-            assert_eq!(a.layout.short_name(), row.layout, "{}: {}", row.clip, n.target);
-            assert_eq!(a.bit_depth, Some(24), "{}: {}", row.clip, n.target);
-            assert_eq!(o.name.as_deref(), Some(format!("{} {}", n.target, row.layout).as_str()));
-            assert!(!o.default, "new tracks are not default");
-            assert_eq!(decoded_md5(&t, &report.destination, o.ffmpeg_index, false), want, "{}: {}", row.clip, n.target);
+            let f = o.get(n.target).unwrap();
+            let ot = out.track(n.id).unwrap();
+            let a = ot.audio.as_ref().unwrap();
+            assert_eq!(ot.name.as_deref(), Some(f.label().as_str()));
+            assert!(!ot.default, "new tracks are not default");
+            if n.target.is_lossy() {
+                let sound = n.sound.as_ref().expect("sound check");
+                assert!(!n.bit_exact);
+                assert_eq!(a.layout.short_name(), "5.1", "{}: {}", row.clip, n.target);
+                assert_eq!(a.sample_rate, 48_000);
+                let (worst, delay) = (sound.worst_db.unwrap(), sound.delay_ms.unwrap());
+                assert!(worst >= 20.0 && delay.abs() < 0.1, "{}: {} {sound:?}", row.clip, n.target);
+                eprintln!("{}: {} worst second {worst:.1} dB", row.clip, f.label());
+            } else {
+                assert!(n.bit_exact);
+                assert_eq!(a.layout.short_name(), row.layout, "{}: {}", row.clip, n.target);
+                assert_eq!(a.bit_depth, Some(24), "{}: {}", row.clip, n.target);
+                assert_eq!(
+                    decoded_md5(&t, &report.destination, ot.ffmpeg_index, false),
+                    want,
+                    "{}: {}",
+                    row.clip,
+                    n.target
+                );
+            }
         }
-        eprintln!("{}: {} new tracks bit for bit", row.clip, report.new_tracks.len());
+        eprintln!("{}: {} new tracks", row.clip, report.new_tracks.len());
     }
     let _ = fs::remove_dir_all(&dir);
 }
 
 /// A WAVE_FORMAT_EXTENSIBLE file with a different tone and some noise in
-/// each channel.
+/// each channel (the LFE channel, if any, a 50 Hz tone).
 fn write_wav(path: &Path, channels: u16, mask: u32, rate: u32, bits: u16, seconds: f64) {
+    write_wav_as(path, channels, mask, rate, bits, false, seconds);
+}
+
+/// [`write_wav`], with 32-bit float samples if `float`.
+fn write_wav_as(path: &Path, channels: u16, mask: u32, rate: u32, bits: u16, float: bool, seconds: f64) {
     let frames = (f64::from(rate) * seconds) as usize;
     let bytes = usize::from(bits / 8);
     let mut data = Vec::with_capacity(frames * usize::from(channels) * bytes);
     let mut seed = 0x1234_5678u32;
     let full = f64::from((1u32 << (bits - 1)) - 1);
+    let lfe = (mask & 0x8 != 0).then(|| (mask & 0x7).count_ones() as u16);
     for i in 0..frames {
         for c in 0..channels {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let noise = f64::from((seed >> 16) as i16) / 32768.0 * 0.0005;
-            let f = 110.0 * f64::from(c + 1);
-            let v = ((2.0 * std::f64::consts::PI * f * i as f64 / f64::from(rate)).sin() * 0.4 + noise) * full;
-            let v = v.round() as i32;
-            data.extend_from_slice(&v.to_le_bytes()[..bytes]);
+            let f = if Some(c) == lfe { 50.0 } else { 110.0 * f64::from(c + 1) };
+            let v = (2.0 * std::f64::consts::PI * f * i as f64 / f64::from(rate)).sin() * 0.4 + noise;
+            if float {
+                data.extend_from_slice(&(v as f32).to_le_bytes());
+            } else {
+                data.extend_from_slice(&((v * full).round() as i32).to_le_bytes()[..bytes]);
+            }
         }
     }
     let mut h = Vec::new();
@@ -205,7 +237,7 @@ fn write_wav(path: &Path, channels: u16, mask: u32, rate: u32, bits: u16, second
     h.extend_from_slice(&22u16.to_le_bytes());
     h.extend_from_slice(&bits.to_le_bytes());
     h.extend_from_slice(&mask.to_le_bytes());
-    h.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
+    h.extend_from_slice(&[u8::from(float) * 2 + 1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
     h.extend_from_slice(b"data");
     h.extend_from_slice(&(data.len() as u32).to_le_bytes());
     h.extend_from_slice(&data);
@@ -220,8 +252,8 @@ fn other_layouts_rates_and_depths() {
     let dir = workdir("layouts");
     // (FFmpeg name, mask, rate, bits, TrueHD offered, name of the new TrueHD track)
     let cases: &[(&str, u32, u32, u16, bool, &str)] = &[
-        ("mono", 0x4, 48_000, 24, true, "mono"),
-        ("stereo-16", 0x3, 44_100, 16, true, "stereo"),
+        ("mono", 0x4, 48_000, 24, true, "1.0"),
+        ("stereo-16", 0x3, 44_100, 16, true, "2.0"),
         ("2.1", 0xB, 48_000, 24, true, "2.1"),
         ("3.0", 0x7, 48_000, 24, true, "3.0"),
         ("4.0", 0x107, 48_000, 24, true, "4.0"),
@@ -253,10 +285,12 @@ fn other_layouts_rates_and_depths() {
         let a = track.audio.as_ref().unwrap();
         assert_eq!(a.layout.mask(), mask, "{name}: layout {}", a.layout.description);
         let o = offer(&track).unwrap();
-        assert!(o.flac.is_err(), "{name}: FLAC source offers no FLAC");
-        assert_eq!(o.truehd.is_ok(), truehd, "{name}: {:?}", o.truehd);
-        if !truehd {
-            let why = o.truehd.unwrap_err().to_string();
+        assert!(o.get(Target::Flac).is_err(), "{name}: FLAC source offers no FLAC");
+        assert_eq!(o.get(Target::TrueHd).is_ok(), truehd, "{name}: {:?}", o.get(Target::TrueHd));
+        if truehd {
+            assert_eq!(o.recommended().unwrap().target, Target::TrueHd, "{name}");
+        } else {
+            let why = o.get(Target::TrueHd).unwrap_err().to_string();
             assert!(why.starts_with("Can't encode") && why.ends_with("Use FLAC for this track."), "{why}");
             eprintln!("{name}: {why}");
             continue;
@@ -350,7 +384,8 @@ fn everything_else_is_copied_unchanged() {
 }
 
 /// A source written by FFmpeg, which stores only the legacy ISO 639-2
-/// language of each track. mkvmerge adds the BCP 47 tag (eng -> en) to every
+/// language of each track, and keeps the HEVC parameter sets only in the
+/// track header. mkvmerge adds the BCP 47 tag (eng -> en) to every
 /// track it copies; the check must accept that and still see the language as
 /// unchanged (app 0.1.0 stopped every such file with "Track 0 changed:
 /// language").
@@ -365,6 +400,9 @@ fn legacy_language_tags_only() {
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(fixture())
             .args(["-map", "0:v:0", "-map", "0:a:0", "-map", "0:a:1", "-c", "copy", "-map_chapters", "-1"])
+            // Parameter sets only in CodecPrivate, as FFmpeg's libx265
+            // writes them: mkvmerge puts them into the first packet.
+            .args(["-bsf:v", "filter_units=remove_types=32|33|34"])
             .args(["-metadata:s:0", "language=eng", "-metadata:s:1", "language=ger", "-metadata:s:2", "language=und"])
             .arg(&src),
     );
@@ -375,10 +413,13 @@ fn legacy_language_tags_only() {
     let dts = info.audio_tracks().find(|a| a.codec.contains("DTS")).unwrap().id;
     let mut plan = Plan::new(&info);
     plan.add(&info, dts, Target::TrueHd).unwrap();
-    // The app's default settings, as in Chris's logs. Not the copy check:
-    // mkvmerge rewrites the first packet of FFmpeg-made HEVC (see
-    // `docs/research/app-engine.md` §3), which that check rightly reports.
-    let report = convert(&t, &info, &plan, &Options::default()).unwrap();
+    // With the copy check: mkvmerge rewrites the first packet of
+    // FFmpeg-made HEVC (`docs/research/app-engine.md` §3) and writes its own
+    // block durations. The check accepts exactly that (app 0.2.0).
+    let options = Options { check_copies: true, ..Options::default() };
+    let report = convert(&t, &info, &plan, &options).unwrap();
+    assert!(report.log.contains("mkvmerge put the HEVC parameter sets"), "{}", report.log);
+    assert_eq!(report.copies_checked, Some(info.tracks.len()));
     let out = probe(&t, &report.destination).unwrap();
     let tags: Vec<(&str, Option<&str>)> =
         out.tracks.iter().map(|t| (t.language.as_str(), t.language_ietf.as_deref())).collect();
@@ -615,5 +656,153 @@ fn damaged_source_stops_with_the_time() {
     }
     eprintln!("{err}");
     assert_eq!(files_in(&dir), ["damaged.mkv"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The engine's raw decode of one track: FFmpeg's 32-bit PCM.
+fn decoded_pcm(t: &Tools, file: &Path, index: usize) -> Vec<i32> {
+    let out = Command::new(&t.ffmpeg)
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(file)
+        .args(["-map", &format!("0:{index}"), "-c:a", "pcm_s32le", "-f", "s32le", "-"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out.stdout.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+/// PCM 7.1 (folded to 5.1 by the engine), 5.1 and 96 kHz stereo (resampled
+/// to 48 kHz): E-AC-3 and AC-3 copies that pass the sound check, at the
+/// planned bitrates.
+#[test]
+fn pcm_to_eac3_and_ac3() {
+    let Some(t) = tools() else { return };
+    let dir = workdir("pcm-lossy");
+    // (name, channels, mask, rate, E-AC-3 kbps, AC-3 kbps, new layout)
+    let cases: &[(&str, u16, u32, u32, u32, u32, &str)] = &[
+        ("pcm71", 8, 0x63F, 48_000, 1024, 640, "5.1"),
+        ("pcm51", 6, 0x60F, 48_000, 1024, 640, "5.1"),
+        ("pcm20-96k", 2, 0x3, 96_000, 640, 448, "2.0"),
+    ];
+    for &(name, channels, mask, rate, eac3, ac3, layout) in cases {
+        let wav = dir.join(format!("{name}.wav"));
+        write_wav(&wav, channels, mask, rate, 24, 3.0);
+        let src = dir.join(format!("{name}.mkv"));
+        wrap_mkv(&t, &wav, &src);
+        let info = probe(&t, &src).unwrap();
+        let track = info.audio_tracks().next().unwrap().clone();
+        let o = offer(&track).unwrap();
+        let got: Vec<Target> = o.formats.iter().map(|f| f.target).collect();
+        assert_eq!(got, LOSSLESS_FIRST, "{name}");
+        let (e, a) = (o.get(Target::Eac3).unwrap(), o.get(Target::Ac3).unwrap());
+        assert_eq!((e.kbps, a.kbps, e.sample_rate), (Some(eac3), Some(ac3), 48_000), "{name}");
+        assert_eq!(e.label(), format!("E-AC-3 {layout}"));
+        let mut plan = Plan::new(&info);
+        plan.add(&info, track.id, Target::Eac3).unwrap();
+        plan.add(&info, track.id, Target::Ac3).unwrap();
+        let report = convert(&t, &info, &plan, &Options::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let out = probe(&t, &report.destination).unwrap();
+        for n in &report.new_tracks {
+            let sound = n.sound.as_ref().unwrap();
+            assert!(sound.worst_db.unwrap() >= 20.0, "{name}: {} {sound:?}", n.target);
+            let a = out.track(n.id).unwrap().audio.clone().unwrap();
+            assert_eq!((a.layout.label(), a.sample_rate), (layout.to_string(), 48_000), "{name}: {}", n.target);
+            eprintln!("{name}: {} worst second {:.1} dB", n.target, sound.worst_db.unwrap());
+        }
+        if mask == 0x63F {
+            assert!(report.log.contains("5.1"), "{}", report.log);
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 32-bit integer and float PCM: TrueHD, recommended, at 24 bits (the most
+/// TrueHD stores), rounded to the nearest step. FLAC can't store either.
+#[test]
+fn pcm_32_bit_and_float_to_truehd_24_bit() {
+    let Some(t) = tools() else { return };
+    let dir = workdir("pcm32");
+    for (name, float) in [("s32", false), ("f32", true)] {
+        let wav = dir.join(format!("{name}.wav"));
+        write_wav_as(&wav, 6, 0x60F, 48_000, 32, float, 2.0);
+        let src = dir.join(format!("{name}.mkv"));
+        wrap_mkv(&t, &wav, &src);
+        let info = probe(&t, &src).unwrap();
+        let track = info.audio_tracks().next().unwrap().clone();
+        let o = offer(&track).unwrap();
+        let first = o.recommended().unwrap();
+        assert_eq!((first.target, first.bits), (Target::TrueHd, Some(24)), "{name}");
+        assert!(o.get(Target::Flac).is_err(), "{name}");
+        let mut plan = Plan::new(&info);
+        plan.add(&info, track.id, Target::TrueHd).unwrap();
+        let report = convert(&t, &info, &plan, &Options::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(report.new_tracks[0].bit_exact, "{name}: the 24-bit samples the encoder got come back");
+        // Apart from the engine: every sample of the new track within half
+        // a 24-bit step of the source's, and on a 24-bit step.
+        let out = probe(&t, &report.destination).unwrap();
+        let want = decoded_pcm(&t, &src, track.ffmpeg_index);
+        let got = decoded_pcm(&t, &report.destination, o_index(&out, report.new_tracks[0].id));
+        assert_eq!(want.len(), got.len(), "{name}");
+        for (w, g) in want.iter().zip(&got) {
+            assert!((i64::from(*w) - i64::from(*g)).abs() <= 128 && g & 0xFF == 0, "{name}: {w} -> {g}");
+        }
+        eprintln!("{name}: TrueHD 24-bit, {} samples within half a step", got.len());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Replace: the source track is left out, its copy is checked even with the
+/// full check off, and the default moves to the new track. Two DTS tracks
+/// (as on "Planes 2") both replaced.
+#[test]
+fn replace_leaves_the_source_out_and_checks_the_copy() {
+    let Some(t) = tools() else { return };
+    let dir = workdir("replace-track");
+    // The fixture with its DTS track a second time.
+    let src = dir.join("two dts.mkv");
+    let first = probe(&t, &fixture()).unwrap();
+    let dts = first.audio_tracks().find(|a| a.codec.contains("DTS")).unwrap().id;
+    // Exit code 1: the warning that the second copy gets a new track UID.
+    let status = Command::new(&t.mkvmerge)
+        .arg("-q")
+        .arg("-o")
+        .arg(&src)
+        .arg(fixture())
+        .args(["-D", "-S", "-B", "-M", "-T", "--no-chapters", "--no-global-tags", "-a", &dts.to_string()])
+        .args(["--default-track-flag", &format!("{dts}:0")])
+        .arg(fixture())
+        .status()
+        .unwrap();
+    assert!(matches!(status.code(), Some(0 | 1)), "mkvmerge: {status}");
+    let info = probe(&t, &src).unwrap();
+    let dts: Vec<u32> = info.audio_tracks().filter(|a| a.codec.contains("DTS")).map(|a| a.id).collect();
+    assert_eq!(dts.len(), 2);
+    assert!(info.track(dts[0]).unwrap().default);
+
+    let mut plan = Plan::new(&info);
+    plan.add(&info, dts[0], Target::Eac3).unwrap();
+    plan.left_out.push(dts[0]);
+    // The default track can't just go.
+    assert!(matches!(plan.validate(&info), Err(Error::Plan(_))));
+    plan.default_audio = DefaultAudio::Source(dts[0]);
+    assert!(matches!(plan.validate(&info), Err(Error::Plan(_))));
+    plan.default_audio = DefaultAudio::New(0);
+    plan.validate(&info).unwrap();
+    // Nothing in place of the second one yet.
+    plan.left_out.push(dts[1]);
+    assert!(matches!(plan.validate(&info), Err(Error::Plan(_))));
+    plan.add(&info, dts[1], Target::Eac3).unwrap();
+    plan.validate(&info).unwrap();
+
+    let options = Options { full_check: false, check_copies: true, ..Options::default() };
+    let report = convert(&t, &info, &plan, &options).unwrap();
+    assert!(report.new_tracks.iter().all(|n| n.sound.as_ref().is_some_and(|s| s.worst_db.unwrap() >= 20.0)));
+    let out = probe(&t, &report.destination).unwrap();
+    assert_eq!(out.tracks.len(), info.tracks.len());
+    assert!(!out.audio_tracks().any(|a| a.codec.contains("DTS")));
+    let audio: Vec<(&str, bool)> = out.audio_tracks().map(|a| (a.name.as_deref().unwrap_or(""), a.default)).collect();
+    assert_eq!(audio[0], ("E-AC-3 5.1", true));
+    assert_eq!(audio.iter().filter(|a| a.1).count(), 1);
+    assert_eq!(report.copies_checked, Some(info.tracks.len() - 2));
     let _ = fs::remove_dir_all(&dir);
 }

@@ -165,7 +165,7 @@ impl Setup {
             let button = |target: Target| -> AddButton {
                 let taken = self.plan.new_tracks.iter().any(|t| t.source == track.id && t.target == target);
                 match offer.as_ref().map(|o| o.get(target)) {
-                    Some(Ok(())) => AddButton { enabled: !taken, tip: String::new() },
+                    Some(Ok(_)) => AddButton { enabled: !taken, tip: String::new() },
                     Some(Err(reason)) => AddButton { enabled: false, tip: reason.to_string() },
                     None => AddButton::default(),
                 }
@@ -294,6 +294,9 @@ pub fn codec_label(a: &AudioInfo) -> String {
         SourceKind::DtsX => "DTS:X".to_string(),
         SourceKind::DtsHdHra => "DTS-HD HRA".to_string(),
         SourceKind::Dts => "DTS".to_string(),
+        SourceKind::DtsEs => "DTS-ES".to_string(),
+        SourceKind::Dts9624 => "DTS 96/24".to_string(),
+        SourceKind::DtsExpress => "DTS Express".to_string(),
         SourceKind::TrueHd => "TrueHD".to_string(),
         SourceKind::TrueHdAtmos => "TrueHD Atmos".to_string(),
         SourceKind::Eac3 { atmos: false } => "E-AC-3".to_string(),
@@ -425,6 +428,7 @@ pub(crate) mod tests {
                 sample_rate: 48000,
                 bit_depth: bits,
                 sample_fmt: if bits.is_some() { "s32p" } else { "fltp" }.into(),
+                bit_rate: None,
             }),
         }
     }

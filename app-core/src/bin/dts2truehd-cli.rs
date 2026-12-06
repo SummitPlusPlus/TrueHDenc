@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! dts2truehd-cli probe Movie.mkv
-//! dts2truehd-cli convert Movie.mkv --add 1:truehd [--add 1:flac] [--default 1:truehd]
+//! dts2truehd-cli convert Movie.mkv --add 1:truehd [--add 1:eac3] [--replace 1] [--default 1:truehd]
 //!                [--output "Movie (DTS2TrueHD).mkv"] [--name 1:truehd="TrueHD 7.1"]
 //!                [--quick-check] [--check-copies] [--threads N] [--log job.log]
 //! dts2truehd-cli tools
@@ -22,14 +22,16 @@ use app_core::{
 const USAGE: &str = "\
 usage:
   dts2truehd-cli probe FILE
-  dts2truehd-cli convert FILE --add ID:truehd|flac [--add ...] [options]
+  dts2truehd-cli convert FILE --add ID:truehd|eac3|ac3|flac [--add ...] [options]
   dts2truehd-cli tools
 
 convert options:
   --output PATH          destination (default: \"<name> (DTS2TrueHD).mkv\" next to the source)
-  --name ID:TARGET=NAME  track name of a new track (default: \"TrueHD 7.1\", \"FLAC 7.1\")
+  --replace ID           leave source track ID out of the new file (it needs a new track)
+  --name ID:TARGET=NAME  track name of a new track (default: \"TrueHD 7.1\", \"E-AC-3 5.1\")
   --default ID[:TARGET]  make this audio track the default (a source track, or its new copy)
-  --quick-check          skip decoding the new tracks again (the full check is on by default)
+  --quick-check          skip decoding the new tracks again (the full check is on by default;
+                         tracks that replace their source are always checked)
   --check-copies         also compare every copied track packet by packet, chapters, attachments, tags
   --threads N            encoder threads (default: one per core)
   --log PATH             write the job's log here
@@ -50,7 +52,9 @@ fn target(s: &str) -> Result<Target, String> {
     match s.to_ascii_lowercase().as_str() {
         "truehd" | "thd" => Ok(Target::TrueHd),
         "flac" => Ok(Target::Flac),
-        _ => Err(format!("unknown target {s:?} (truehd or flac)")),
+        "eac3" | "e-ac-3" | "ddp" => Ok(Target::Eac3),
+        "ac3" | "ac-3" | "dd" => Ok(Target::Ac3),
+        _ => Err(format!("unknown target {s:?} (truehd, eac3, ac3 or flac)")),
     }
 }
 
@@ -148,11 +152,12 @@ fn print_info(info: &app_core::MediaInfo) {
             if flags.is_empty() { String::new() } else { format!(" · {}", flags.join(", ")) }
         );
         if let Some(o) = offer(t) {
-            for (target, r) in [(Target::TrueHd, &o.truehd), (Target::Flac, &o.flac)] {
-                match r {
-                    Ok(()) => println!("       Add {target}: yes ({})", app_core::default_name(t, target)),
-                    Err(why) => println!("       Add {target}: no. {why}"),
-                }
+            for (k, f) in o.formats.iter().enumerate() {
+                let mark = if k == 0 { " (Recommended)" } else { "" };
+                println!("       {}{mark}: {} · {}", f.label(), f.detail(), f.tip);
+            }
+            if let Some(why) = o.reason() {
+                println!("       nothing to add: {why}");
             }
         }
     }
@@ -164,6 +169,7 @@ fn convert(tools: &Tools, args: &[String]) -> Result<ExitCode, String> {
     let mut adds = Vec::new();
     let mut names = Vec::new();
     let mut default = None;
+    let mut left_out = Vec::new();
     let mut options = Options::default();
     let mut log_file = None;
     let mut it = args.iter();
@@ -181,6 +187,7 @@ fn convert(tools: &Tools, args: &[String]) -> Result<ExitCode, String> {
                 names.push((id, t.ok_or("--name needs ID:TARGET=NAME")?, name.to_string()));
             }
             "--default" => default = Some(id_target(&val()?)?),
+            "--replace" => left_out.push(val()?.parse::<u32>().map_err(|_| "--replace needs a track ID")?),
             "--output" | "-o" => output = Some(PathBuf::from(val()?)),
             "--quick-check" => options.full_check = false,
             "--check-copies" => options.check_copies = true,
@@ -207,6 +214,7 @@ fn convert(tools: &Tools, args: &[String]) -> Result<ExitCode, String> {
             .ok_or_else(|| format!("--name: no new {t} track from track {id}"))?;
         n.name = name;
     }
+    plan.left_out = left_out;
     plan.default_audio = match default {
         None => DefaultAudio::Unchanged,
         Some((id, None)) => DefaultAudio::Source(id),
@@ -265,7 +273,14 @@ fn convert(tools: &Tools, args: &[String]) -> Result<ExitCode, String> {
                     n.source,
                     n.frames,
                     n.md5,
-                    if n.bit_exact { ", bit for bit" } else { "" }
+                    match (&n.sound, n.bit_exact) {
+                        (_, true) => ", bit for bit".to_string(),
+                        (Some(s), _) => format!(
+                            ", sounds like the source (worst second {})",
+                            s.worst_db.map_or("-".into(), |w| format!("{w:.1} dB"))
+                        ),
+                        _ => String::new(),
+                    }
                 );
             }
             if let Some(c) = report.copies_checked {

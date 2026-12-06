@@ -201,6 +201,7 @@ fn media(path: &std::path::Path, duration: f64, gb: f64, layout: &str, lang: &st
             sample_rate: 48000,
             bit_depth: bits,
             sample_fmt: if bits.is_some() { "s32p" } else { "fltp" }.into(),
+            bit_rate: None,
         }),
     };
     let plain = |id: u32, kind: TrackKind| Track { kind, audio: None, ..audio(id, SourceKind::Other, "", "und", None) };
