@@ -108,18 +108,22 @@ check kit for this (section 4).
 | DTS 96/24 (`DTS 96/24`) | **E-AC-3 5.1** at 48 kHz (core decoded) | TrueHD at 96 kHz, FLAC | | Lossy. The 96 kHz part is above what E-AC-3 carries. |
 | DTS Express (`DTS Express`, commentary, usually 2.0) | **E-AC-3**, same layout | TrueHD, FLAC | | Low-bitrate lossy secondary track. |
 | DTS mono / 2.0 / other layouts ≤ 5.1 | **E-AC-3**, same layout | TrueHD, FLAC | | Lossy. |
-| PCM 5.1 / 7.1 / other layouts (`pcm_s16le`, `pcm_s24le`, …) | **TrueHD**, same layout | FLAC | E-AC-3 | Lossless: TrueHD keeps it bit for bit and plays as Dolby TrueHD. The Arc plays multichannel PCM over eARC already, so this copy is about size (see below). |
+| PCM 5.1 / 7.1 / other layouts (`pcm_s16le`, `pcm_s24le`, …) | **TrueHD**, same layout | FLAC | E-AC-3 | Lossless: TrueHD keeps it bit for bit and is **bitstreamed** to the Arc as Dolby TrueHD, so the player can't change it. PCM (and FLAC, which the player decodes to PCM) goes through the player's and the OS's audio path, where it can be resampled, volume-scaled or downmixed without any sign of it (Chris, 2026-12-06). |
 | PCM 2.0 / mono | **TrueHD**, same layout | FLAC | E-AC-3 | As above; stereo PCM plays everywhere, so a copy is optional. |
 
 Lossless sources other than DTS keep today's offers; E-AC-3 is not offered for them
-(it would only lose quality). For **PCM** (Chris has films with PCM 5.1, 2026-12-06) the
-suggested target is **TrueHD**, same layout: the Arc plays multichannel PCM over eARC
-already, so the copy is about size, not playback. TrueHD stores the same samples bit for
-bit at about 0.6 × the size of 24-bit PCM (the 5.1 DTS clip decoded to 24-bit: 6.9 Mbit/s as PCM, 4.2 as TrueHD; quieter real mixes compress more), and with the original left out
-(`drop-original-track.md`) the file shrinks. FLAC is a little smaller still but shows no
-format on the Arc (section 2 of that doc). The app already converts PCM to TrueHD and
-FLAC bit for bit today (`docs/CONVERSIONS.md`, FLAC or PCM row); the build only adds the
-suggested button. PCM in Matroska has no channel mask, so 6 channels are read as 5.1. AC-3, DD+, DD+ Atmos, TrueHD: unchanged, no new
+(it would only lose quality). For **PCM** (Chris has films with PCM 5.1, 2026-12-06) the suggested target is
+**TrueHD**, same layout. The reason is bitstreaming: a Dolby track goes to the Arc
+untouched and the Arc shows its format, so it is known to arrive as it is. PCM is sent
+as PCM by the player, and the player or Windows can resample it, change its volume or
+downmix it on the way without any sign of it (Chris, 2026-12-06). The same is why FLAC
+(decoded to PCM by the player) is never the suggested target. As a side effect TrueHD
+is smaller: about 0.6 × the size of 24-bit PCM (the 5.1 DTS clip decoded to 24-bit:
+6.9 Mbit/s as PCM, 4.2 as TrueHD; quieter real mixes compress more), and with the
+original left out (`drop-original-track.md`) the file shrinks. The app already
+converts PCM to TrueHD bit for bit today (`docs/CONVERSIONS.md`, FLAC or PCM row); the
+build only adds the suggested button. PCM in Matroska has no channel mask, so 6
+channels are read as 5.1. AC-3, DD+, DD+ Atmos, TrueHD: unchanged, no new
 track.
 
 ### E-AC-3 bitrate
