@@ -1,6 +1,6 @@
 # Add or Replace, with the recommended format marked
 
-2026-12-06. Plan and mockup only: nothing is built until Chris gives the GO.
+2026-12-06. Plan and mockup only: Chris gave the GO on 2026-12-06 and it was built in app 0.2; what was built, measured and changed from this plan is in `app-020-add-or-replace.md`.
 
 Mockup (interactive, light and dark):
 https://claude.ai/artifact/1Ad459qYZgXegppCuvmxHr

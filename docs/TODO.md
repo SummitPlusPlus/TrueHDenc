@@ -66,38 +66,34 @@ The project's open work. Tick an item off in the same PR that finishes it.
       carry only the legacy language code ("Track 0 changed: language", Chris's
       first real files); it now accepts the BCP 47 tag mkvmerge adds.
       `docs/research/app-engine.md` §3.
-- [ ] Copy check and FFmpeg-made HEVC: mkvmerge puts the parameter sets into the first
-      packet and writes its own block durations, so "Also check video, subtitles,
-      chapters and attachments" stops such files at packet 0 (default settings convert
-      them). Decide with Chris: accept exactly this mkvmerge change in the check (strip
-      parameter-set NAL units before comparing packet 0, ignore video block durations),
-      or tell the user the file was made by another tool. `docs/research/app-engine.md` §3.
+- [x] Copy check and FFmpeg-made HEVC (app 0.2, Chris 2026-12-06 chose option 1): the
+      check accepts exactly mkvmerge's change (packet 0 compared without the VPS, SPS
+      and PPS NAL units mkvmerge adds; video block durations of HEVC not compared),
+      everything else bit for bit. Engine test `legacy_language_tags_only` runs with the
+      copy check on. `docs/research/app-020-add-or-replace.md` §5.
 - [ ] Run the clip-based engine tests with our FFmpeg build (`DTS2TRUEHD_FFMPEG`,
       `DTS2TRUEHD_FFPROBE`): with Ubuntu's FFmpeg 6 `damaged_source_stops_with_the_time`
       fails (the damaged clip decodes without an error); with ours all pass. Found
       2026-12-03.
-- [ ] Leave the original track out of the new file (Chris asked for the plan 2026-12-05
-      after "Planes 2" nearly doubled in size): per-track Remove / Keep on source rows that
-      have a new track, off by default, check forced for those tracks, the default
-      moves to the new track. FLAC stays a choice, not the suggested target (only 3 to
-      5 % smaller than our TrueHD). Plan and measurements:
-      `docs/research/drop-original-track.md` (its "Arc plays plain DTS" tooltip was
-      dropped 2026-12-05: Chris's chain plays no DTS). Build after the item below.
-      Waits for Chris's GO.
-- [ ] Add or Replace with the recommended format marked (Chris 2026-12-06): on each
-      source row a format list (recommended first, "(Recommended)" after its name),
-      Add and Replace (Replace = leave the original out, the item above); AC-3 as an
-      choice for every DTS and PCM track,
-      and E-AC-3 always selectable, lossless sources included (Chris 2026-12-06); no star icon. Plan and mockup: `docs/research/add-or-replace.md`.
-      Build together with the item below, after Chris's GO.
-- [ ] Offer the sensible Dolby target for each kind of DTS (Chris 2026-12-05: plain
-      DTS → TrueHD is overkill, DTS-HD MA → TrueHD is required): new Add E-AC-3 (Dolby
-      Digital Plus 5.1, 640 to 1024 kbit/s, FFmpeg's encoder) suggested for DTS 5.1,
-      DTS-ES, DTS 96/24, DTS Express and HRA 5.1; TrueHD suggested for DTS-HD MA,
-      DTS:X and HRA 7.1; DTS kinds told apart by ffprobe's profile; sound check instead
-      of bit for bit for E-AC-3 tracks; 256-sample encoder delay compensated; `eac3`
-      encoder enabled in our FFmpeg build; Arc check kit for DD+ on Chris's chain.
-      Plan: `docs/research/dolby-targets-per-dts-type.md`. Waits for Chris's GO.
+- [x] App 0.2 (Chris's GO 2026-12-06), built as planned in
+      `docs/research/drop-original-track.md`, `dolby-targets-per-dts-type.md` and
+      `add-or-replace.md`, notes in `docs/research/app-020-add-or-replace.md`:
+      - format list per source track (recommended first, "(Recommended)" after its
+        name, no star), Add and Replace/Keep, exactly as the approved mockup; nothing
+        added until Add or Replace is clicked;
+      - Replace leaves the original out (the old "leave the original track out" item):
+        row dimmed, default moves to its first new track, its copy always checked;
+      - E-AC-3 (recommended for lossy DTS) and AC-3 for every DTS and PCM track, with
+        the DTS decoder's own 5.1 downmix or a BS.775 fold for 6.1 / 7.1, 48 kHz at
+        most; sound check plus stored-packet MD5 instead of bit for bit;
+      - 32-bit and float PCM give 24-bit TrueHD; Dolby TrueHD sources offer nothing.
+- [ ] Arc check for app 0.2 (Chris runs `/mnt/project-files/app-020-arc-check/`): DD+
+      5.1 at 640, 768 and 1024 kbit/s and 96 kHz TrueHD on his chain. Until then the
+      DD+ cells of `docs/CONVERSIONS.md` are checked in FFmpeg only.
+- [ ] Sound check threshold: 10 dB per second below 8 kHz, set from synthetic noise
+      (the hardest case for E-AC-3); real clips measure 29 to 50 dB. Revisit it with the
+      worst seconds of Chris's real films from the logs of app 0.2
+      (`docs/research/app-020-add-or-replace.md` §3).
 - [ ] Code-signing certificate (optional, costs money): would stop SmartScreen's
       "Windows protected your PC" on first start. Ask Chris before buying one.
 - [ ] When Slint or skia-bindings are updated: check whether rust-skia publishes a

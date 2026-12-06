@@ -1,6 +1,6 @@
 # The right Dolby target for each kind of DTS
 
-2026-12-05/06. Plan only: nothing is built until Chris gives the GO.
+2026-12-05/06. Plan only: Chris gave the GO on 2026-12-06 and it was built in app 0.2; what was built, measured and changed from this plan is in `app-020-add-or-replace.md`.
 
 **Why.** Chris's chain (Plex on Windows → TV → Sonos Arc Ultra over eARC) plays **no
 DTS of any kind**. That is the reason the project exists. Every DTS track therefore

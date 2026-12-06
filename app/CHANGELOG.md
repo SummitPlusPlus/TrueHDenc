@@ -4,6 +4,35 @@ Each version has a `## x.y.z` section. Merging a pull request that raises the
 version in `app/Cargo.toml` and adds its section here publishes the release
 `app-vx.y.z`; the section becomes the release notes (`docs/CI.md`, Releases).
 
+## 0.2.0
+
+- Each audio track now has a format list, Add and Replace. The list shows
+  every format the track can be turned into, with the recommended one first
+  and marked "(Recommended)": Dolby TrueHD for DTS-HD MA, DTS:X, DTS-HD HRA
+  7.1 and PCM; Dolby Digital Plus (E-AC-3) 5.1 for DTS 5.1, DTS-ES,
+  DTS 96/24, DTS Express and DTS-HD HRA 5.1. Hover over an entry to see what
+  it gives. Nothing is added until you click Add or Replace.
+- New: Dolby Digital Plus (E-AC-3) 5.1 at 640 to 1024 kbps and Dolby Digital
+  (AC-3) 5.1 at 640 kbps for every DTS and PCM track. 6.1 and 7.1 tracks are
+  downmixed to 5.1 (DTS with the disc's own downmix), and audio above 48 kHz
+  is converted to 48 kHz.
+- New: Replace puts the new track in place of the original, so the new file
+  isn't much bigger than the source (for example, a film with two DTS 5.1
+  tracks). The original is left out of the new file only after the new track
+  has been checked against it, even if checking is turned off in Settings.
+  Keep copies the original again.
+- E-AC-3 and AC-3 tracks are checked by sound: each second must match the
+  source, on the same speakers and in time, and the stored track must be
+  exactly what the encoder wrote. The log shows the result.
+- 32-bit and floating-point PCM tracks can now be turned into 24-bit TrueHD.
+- Dolby TrueHD tracks no longer offer FLAC: the soundbar plays them as they
+  are.
+- "Also check video, subtitles, chapters and attachments" no longer stops
+  files whose HEVC video was written by FFmpeg: it accepts the parameter
+  sets mkvmerge adds to the first packet and checks everything else as
+  before.
+- Lossy DTS tracks show their bitrate in the Format column.
+
 ## 0.1.1
 
 - Fixed: files whose tracks only carry the old three-letter language code
