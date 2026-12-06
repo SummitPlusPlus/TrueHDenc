@@ -290,8 +290,13 @@ recommended format. For PCM, E-AC-3 and AC-3 carry at most 5.1 at 48 kHz, so a 6
 DTS: standard ITU-R BS.775 coefficients, the back pair folded into the side pair at
 −3 dB, with the same no-clipping guard as `thdenc`'s downmixes) and 88.2 kHz and above
 is resampled to 48 kHz (FFmpeg `aresample`, soxr). E-AC-3 1024k for PCM 5.1 is about a
-quarter of the TrueHD track's size. AC-3 is offered wherever E-AC-3 is. The two "Rare" lossy rows (32-bit and float to 24-bit) are new engine work;
-if Chris prefers, they stay greyed out as today.
+quarter of the TrueHD track's size. AC-3 is offered wherever E-AC-3 is. The two "Rare" rows (32-bit integer and float to 24-bit TrueHD) are new engine
+work. **Decided 2026-12-06 (Chris): convert them to TrueHD 24-bit**, because it is the
+best option: TrueHD stores at most 24 bits, and 24 bits already reach about 144 dB
+below full scale, more than any DAC or room resolves, so the rounding is inaudible.
+E-AC-3 / AC-3 would be lossy codecs on top of that, and FLAC (which can hold 32-bit)
+is not bitstreamed. The rounding uses TPDF dither only if a test shows it measurable;
+otherwise plain rounding, so the check stays bit for bit against the rounded PCM.
 
 ### Not verified yet (needs the Arc check of §4)
 
