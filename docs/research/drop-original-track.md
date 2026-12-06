@@ -1,6 +1,10 @@
 # Leaving the original track out of the new file
 
-2026-12-05. Plan only: nothing is built until Chris gives the GO. Section 3 corrected
+2026-12-05. Plan only: nothing is built until Chris gives the GO.
+
+**2026-12-06: this feature is now the Replace button of `add-or-replace.md`** (format
+list + Add + Replace on each source row). The safety rules and default state of §4
+below still hold; the Remove/Keep control on the source row became Replace/Keep. Section 3 corrected
 the same day: Chris's chain plays no DTS at all (see `dolby-targets-per-dts-type.md`).
 
 **Why.** Chris converted "Planes 2" (two DTS 5.1 tracks, German and English) with
