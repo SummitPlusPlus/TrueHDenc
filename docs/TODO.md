@@ -87,7 +87,8 @@ The project's open work. Tick an item off in the same PR that finishes it.
 - [ ] Add or Replace with the recommended format marked (Chris 2026-12-06): on each
       source row a format list (recommended first, "(Recommended)" after its name),
       Add and Replace (Replace = leave the original out, the item above); AC-3 as an
-      extra choice for lossy DTS. Plan and mockup: `docs/research/add-or-replace.md`.
+      choice for every DTS and PCM track,
+      and E-AC-3 always selectable, lossless sources included (Chris 2026-12-06); no star icon. Plan and mockup: `docs/research/add-or-replace.md`.
       Build together with the item below, after Chris's GO.
 - [ ] Offer the sensible Dolby target for each kind of DTS (Chris 2026-12-05: plain
       DTS → TrueHD is overkill, DTS-HD MA → TrueHD is required): new Add E-AC-3 (Dolby

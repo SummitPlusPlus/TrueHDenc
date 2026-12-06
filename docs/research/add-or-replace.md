@@ -2,7 +2,7 @@
 
 2026-12-06. Plan and mockup only: nothing is built until Chris gives the GO.
 
-Mockup (interactive, light, dark, and a star-icon variant):
+Mockup (interactive, light and dark):
 https://claude.ai/artifact/1Ad459qYZgXegppCuvmxHr
 
 **What Chris asked (2026-12-06).** The next app version should let each source track
@@ -10,6 +10,11 @@ either **Add** a new track in the chosen format (the original stays) or **Replac
 original with the new format, and it has to **recommend** the best target format for
 each source, which can be any kind of DTS or PCM. Targets: AC-3, E-AC-3, TrueHD (FLAC
 stays a choice but is never recommended).
+
+**Chris, 2026-12-06 (after the first mockup):** E-AC-3 must **always** be selectable,
+for every DTS and PCM track, lossless ones included (it is never the recommended one
+there). And the recommended format is marked with the text "(Recommended)", **no star
+icon**.
 
 This plan joins and supersedes the UI parts of two earlier plans:
 
@@ -89,10 +94,8 @@ Research, 2026-12-06:
 format name, on the first item, and the list opens with it selected. It needs no
 explanation, reads naturally to screen readers, and has no look of its own that could
 clash with the approved design (no badges, pills, tints or accent bars). The mockup
-also shows the alternative Chris asked about: an outlined **star icon** before the
-recommended item (artboard "Alternative: star icon"); it is not recommended because
-on Windows the star means Favorites, and an icon alone needs a tooltip to be
-understood.
+first showed an outlined star icon as an alternative; **Chris chose the text and
+ruled out the star (2026-12-06)**, so the star artboard was removed.
 
 Capital R: Windows 11 Settings writes "(Recommended)"; the Windows 7 guidelines wrote
 "(recommended)". We follow what users see in Windows today.
@@ -110,6 +113,10 @@ Capital R: Windows 11 Settings writes "(Recommended)"; the Windows 7 guidelines 
 - E-AC-3: "Dolby Digital Plus at 1024 kbps. Smaller than the DTS track and plays on
   Dolby-only soundbars." / for 6.1 and 7.1 sources: "…using the track's own 5.1
   downmix." / for 96/24: "…made from the track's 48 kHz core."
+- E-AC-3 for DTS-HD MA / DTS:X: "Dolby Digital Plus 5.1 at 1024 kbps(, using the
+  track's own 5.1 downmix). Lossy, about a fifth of the TrueHD track's size."
+- E-AC-3 for PCM: "Dolby Digital Plus 5.1 at 1024 kbps(, downmixed to 5.1 / resampled
+  to 48 kHz). Lossy, about a quarter of the TrueHD track's size."
 - AC-3: "Dolby Digital at 640 kbps. For older receivers without Dolby Digital Plus."
 - FLAC: "Lossless. Players decode FLAC and send PCM, which the player or Windows can
   still change on the way."
@@ -124,6 +131,9 @@ Capital R: Windows 11 Settings writes "(Recommended)"; the Windows 7 guidelines 
   without a window, as today.
 - `tracks.slint`: `ComboBox` + two buttons in the buttons column (the column grows from
   about 230 to 350 px; Track name gives the room).
+- E-AC-3 / AC-3 for lossless sources: DTS 6.1 / 7.1 use the stream's own 5.1 downmix
+  (`-downmix 5.1(side)`); PCM 6.1 / 7.1 is folded to 5.1 by the engine; 88.2 kHz and
+  above is resampled to 48 kHz. The sound check compares against that 5.1 / 48 kHz PCM.
 - AC-3: FFmpeg's `ac3` encoder has to be enabled next to `eac3`
   (`scripts/ffmpeg-config.sh`); 640 kbps for 5.1, 448 for 2.0 and less. Same check as
   E-AC-3 (stored packets hash + sound check).
