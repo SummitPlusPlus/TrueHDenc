@@ -101,8 +101,8 @@ offered for every lossy DTS source (2026-12-06, see §6), never recommended.
 
 | Source (ffprobe profile) | Suggested target | Also offered | Not offered | Why |
 |---|---|---|---|---|
-| DTS-HD MA 7.1 / 5.1 / other layouts (`DTS-HD MA`) | **TrueHD**, same layout | FLAC | E-AC-3 | Lossless source: TrueHD keeps it lossless and 7.1. A lossy copy would throw that away. Chris: required. |
-| DTS:X (`DTS-HD MA + DTS:X`, `… IMAX`) | **TrueHD 7.1** (the bed) | FLAC | E-AC-3 | As MA. Objects can't be decoded by any open decoder. |
+| DTS-HD MA 7.1 / 5.1 / other layouts (`DTS-HD MA`) | **TrueHD**, same layout | E-AC-3 5.1, AC-3 5.1, FLAC (E-AC-3 added 2026-12-06) | | Lossless source: TrueHD keeps it lossless and 7.1. A lossy copy would throw that away. Chris: required. |
+| DTS:X (`DTS-HD MA + DTS:X`, `… IMAX`) | **TrueHD 7.1** (the bed) | E-AC-3 5.1, AC-3 5.1, FLAC | | As MA. Objects can't be decoded by any open decoder. |
 | DTS-HD HRA 7.1 / 6.1 (`DTS-HD HRA`) | **TrueHD**, same layout | E-AC-3 5.1, FLAC | | DTS-HD family: Chris's rule, and only TrueHD keeps 7.1 (FFmpeg's E-AC-3 stops at 5.1). The TrueHD copy is 2.7 × the original, so E-AC-3 5.1 (from the disc's own 5.1 downmix, at 0.5 × the size) is there for anyone who'd rather have small. |
 | DTS-HD HRA 5.1 | **E-AC-3 5.1** | TrueHD, FLAC | | Lossy and 5.1: TrueHD gains nothing but size. |
 | DTS 5.1 core (`DTS`), incl. DTS-ES Matrix | **E-AC-3 5.1** | TrueHD, FLAC | | Chris: TrueHD is overkill. E-AC-3 1024k is smaller than the original. |
@@ -110,11 +110,12 @@ offered for every lossy DTS source (2026-12-06, see §6), never recommended.
 | DTS 96/24 (`DTS 96/24`) | **E-AC-3 5.1** at 48 kHz (core decoded) | TrueHD at 96 kHz, FLAC | | Lossy. The 96 kHz part is above what E-AC-3 carries. |
 | DTS Express (`DTS Express`, commentary, usually 2.0) | **E-AC-3**, same layout | TrueHD, FLAC | | Low-bitrate lossy secondary track. |
 | DTS mono / 2.0 / other layouts ≤ 5.1 | **E-AC-3**, same layout | TrueHD, FLAC | | Lossy. |
-| PCM 5.1 / 7.1 / other layouts (`pcm_s16le`, `pcm_s24le`, …) | **TrueHD**, same layout | FLAC | E-AC-3 | Lossless: TrueHD keeps it bit for bit and is **bitstreamed** to the Arc as Dolby TrueHD, so the player can't change it. PCM (and FLAC, which the player decodes to PCM) goes through the player's and the OS's audio path, where it can be resampled, volume-scaled or downmixed without any sign of it (Chris, 2026-12-06). |
-| PCM 2.0 / mono | **TrueHD**, same layout | FLAC | E-AC-3 | As above; stereo PCM plays everywhere, so a copy is optional. |
+| PCM 5.1 / 7.1 / other layouts (`pcm_s16le`, `pcm_s24le`, …) | **TrueHD**, same layout | E-AC-3, AC-3 (≤ 5.1), FLAC | | Lossless: TrueHD keeps it bit for bit and is **bitstreamed** to the Arc as Dolby TrueHD, so the player can't change it. PCM (and FLAC, which the player decodes to PCM) goes through the player's and the OS's audio path, where it can be resampled, volume-scaled or downmixed without any sign of it (Chris, 2026-12-06). |
+| PCM 2.0 / mono | **TrueHD**, same layout | E-AC-3, AC-3, FLAC | | As above; stereo PCM plays everywhere, so a copy is optional. |
 
-Lossless sources other than DTS keep today's offers; E-AC-3 is not offered for them
-(it would only lose quality). For **PCM** (Chris has films with PCM 5.1, 2026-12-06) the suggested target is
+**Changed 2026-12-06 (Chris): E-AC-3 must always be selectable,** for every DTS and PCM
+source, lossless ones too (never recommended for them). See §6.
+Other lossless sources (FLAC) keep today's offers. For **PCM** (Chris has films with PCM 5.1, 2026-12-06) the suggested target is
 **TrueHD**, same layout. The reason is bitstreaming: a Dolby track goes to the Arc
 untouched and the Arc shows its format, so it is known to arrive as it is. PCM is sent
 as PCM by the player, and the player or Windows can resample it, change its volume or
@@ -262,7 +263,7 @@ it, from the code at our pins and the standards:
 | DTS Express (`DTS Express`) | lossy, low rate, usually 2.0, 48 kHz | **E-AC-3, same layout, 640k** | AC-3 448k, TrueHD, FLAC | Secondary track; 640k is far above transparent for 2.0. |
 | DTS-HD HRA 5.1 | lossy | **E-AC-3 5.1, 1024k** | AC-3, TrueHD, FLAC | Lossy 5.1: TrueHD only adds size. |
 | DTS-HD HRA 6.1 / 7.1 | lossy | **TrueHD, same layout** | E-AC-3 5.1 (downmix), AC-3 5.1, FLAC | Only TrueHD keeps 6.1 / 7.1 (no 7.1 DD+ from FFmpeg). |
-| DTS-HD MA, any layout ≤ 7.1, 48 or 96 kHz, 16 or 24-bit | lossless | **TrueHD, same layout, rate and depth** | FLAC | Lossless stays lossless; Chris: required. E-AC-3 / AC-3 not offered. |
+| DTS-HD MA, any layout ≤ 7.1, 48 or 96 kHz, 16 or 24-bit | lossless | **TrueHD, same layout, rate and depth** | FLAC | Lossless stays lossless; Chris: required. E-AC-3 5.1 and AC-3 5.1 are offered (Chris 2026-12-06: E-AC-3 always selectable); for 6.1 / 7.1 from the track's own 5.1 downmix, for 96 kHz from the decode resampled to 48 kHz. |
 | DTS-HD MA 5.1 / 2.0 at 192 kHz | lossless | **TrueHD at 192 kHz** | FLAC | TrueHD carries ≤ 6 channels at 192 kHz. |
 | DTS:X (`DTS-HD MA + DTS:X`, `… IMAX`) | 7.1 bed lossless + objects | **TrueHD 7.1** (the bed) | FLAC | Objects can't be decoded by any open decoder. |
 | DTS (any) at 44.1 kHz (DTS-CD rips) | lossy | **TrueHD, same layout** | E-AC-3, AC-3, FLAC | DD+ at 44.1 kHz is legal but rarely seen on players and soundbars; TrueHD at 44.1 is a Blu-ray rate. Rare; not checked on the Arc. |
@@ -275,16 +276,21 @@ and 6 at 192 kHz; mkvmerge stores it as integer PCM (20-bit inside 24).
 
 | Variant | Recommended | Also offered | Reason / note |
 |---|---|---|---|
-| 16, 20 or 24-bit, 44.1 to 96 kHz, mono to 7.1 | **TrueHD, same layout, rate and depth** | FLAC | Bit for bit and bitstreamed, so the player can't alter it (Chris 2026-12-06); about 0.6 × the PCM's size. Works today (`CONVERSIONS.md`). |
-| 176.4 / 192 kHz, ≤ 6 channels | **TrueHD** at that rate | FLAC | As above. |
-| 176.4 / 192 kHz, 7 or 8 channels | none (FLAC only) | FLAC | TrueHD's limit; Blu-ray doesn't allow it either, so only made-up files have it. |
-| 8-bit (`pcm_u8`) | **TrueHD 16-bit** | FLAC | Padded to 16 bits, still exact. Rare. |
-| 32-bit integer (`pcm_s32le` with 32 real bits) | **TrueHD 24-bit** | | Not lossless: rounded to 24 bits (−144 dB); the check compares with the rounded samples bit for bit. Today Add TrueHD is greyed out for it. Rare. |
-| 32 / 64-bit float (`pcm_f32le`, `pcm_f64le`) | **TrueHD 24-bit** | | As 32-bit integer; samples above full scale are clipped and the log says how many. Rare (some re-encodes). |
+| 16, 20 or 24-bit, 44.1 to 96 kHz, mono to 7.1 | **TrueHD, same layout, rate and depth** | E-AC-3, AC-3, FLAC | Bit for bit and bitstreamed, so the player can't alter it (Chris 2026-12-06); about 0.6 × the PCM's size. Works today (`CONVERSIONS.md`). |
+| 176.4 / 192 kHz, ≤ 6 channels | **TrueHD** at that rate | E-AC-3, AC-3, FLAC | As above. |
+| 176.4 / 192 kHz, 7 or 8 channels | **E-AC-3 5.1** (only Dolby choice) | AC-3 5.1, FLAC | TrueHD's limit; Blu-ray doesn't allow it either, so only made-up files have it. |
+| 8-bit (`pcm_u8`) | **TrueHD 16-bit** | E-AC-3, AC-3, FLAC | Padded to 16 bits, still exact. Rare. |
+| 32-bit integer (`pcm_s32le` with 32 real bits) | **TrueHD 24-bit** | E-AC-3, AC-3 | Not lossless: rounded to 24 bits (−144 dB); the check compares with the rounded samples bit for bit. Today Add TrueHD is greyed out for it. Rare. |
+| 32 / 64-bit float (`pcm_f32le`, `pcm_f64le`) | **TrueHD 24-bit** | E-AC-3, AC-3 | As 32-bit integer; samples above full scale are clipped and the log says how many. Rare (some re-encodes). |
 | 32 kHz or lower | **E-AC-3**, same layout (≤ 5.1) | AC-3, FLAC | TrueHD doesn't carry 32 kHz. Rare. |
 
-E-AC-3 and AC-3 are never offered for PCM at 44.1 kHz or more: they would only lose
-quality. The two "Rare" lossy rows (32-bit and float to 24-bit) are new engine work;
+**E-AC-3 is always selectable (Chris, 2026-12-06),** for PCM too; TrueHD stays the
+recommended format. For PCM, E-AC-3 and AC-3 carry at most 5.1 at 48 kHz, so a 6.1 or
+7.1 PCM track is downmixed to 5.1 by the engine (PCM has no embedded downmix, unlike
+DTS: standard ITU-R BS.775 coefficients, the back pair folded into the side pair at
+−3 dB, with the same no-clipping guard as `thdenc`'s downmixes) and 88.2 kHz and above
+is resampled to 48 kHz (FFmpeg `aresample`, soxr). E-AC-3 1024k for PCM 5.1 is about a
+quarter of the TrueHD track's size. AC-3 is offered wherever E-AC-3 is. The two "Rare" lossy rows (32-bit and float to 24-bit) are new engine work;
 if Chris prefers, they stay greyed out as today.
 
 ### Not verified yet (needs the Arc check of §4)
