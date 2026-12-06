@@ -27,6 +27,11 @@ pub enum Screen {
     Running,
     /// 6 · Batch finished, two files failed.
     Done,
+    /// App 0.2 mockup "Add or Replace", as drawn: Sicario selected, nothing
+    /// added; both tracks of Planes 2 replaced by E-AC-3.
+    AddOrReplace,
+    /// The same files with Planes 2 selected.
+    Replaced,
 }
 
 impl Screen {
@@ -36,6 +41,8 @@ impl Screen {
             "setup" => Some(Screen::Setup),
             "running" => Some(Screen::Running),
             "done" => Some(Screen::Done),
+            "add-or-replace" => Some(Screen::AddOrReplace),
+            "replaced" => Some(Screen::Replaced),
             _ => None,
         }
     }
@@ -92,6 +99,10 @@ const DONE: [&str; 12] =
 
 /// Fills the list as the mockup's screen shows it.
 pub fn fill(list: &mut FileList, screen: Screen) -> QueueDemo {
+    if matches!(screen, Screen::AddOrReplace | Screen::Replaced) {
+        fill_add_or_replace(list, if screen == Screen::Replaced { 1 } else { 0 });
+        return QueueDemo::Idle;
+    }
     let files = match screen {
         Screen::Single => 1,
         _ => LIBRARY.len(),
@@ -201,6 +212,7 @@ fn media(path: &std::path::Path, duration: f64, gb: f64, layout: &str, lang: &st
             sample_rate: 48000,
             bit_depth: bits,
             sample_fmt: if bits.is_some() { "s32p" } else { "fltp" }.into(),
+            bit_rate: None,
         }),
     };
     let plain = |id: u32, kind: TrackKind| Track { kind, audio: None, ..audio(id, SourceKind::Other, "", "und", None) };
@@ -221,5 +233,184 @@ fn media(path: &std::path::Path, duration: f64, gb: f64, layout: &str, lang: &st
         tracks,
         attachments: 1,
         chapters: 24,
+    }
+}
+
+/// One audio track of the "Add or Replace" mockup's files.
+struct Audio {
+    source: SourceKind,
+    layout: &'static str,
+    rate: u32,
+    /// Bits for lossless tracks, kbit/s for lossy ones.
+    bits: Option<u8>,
+    kbps: Option<u32>,
+    lang: &'static str,
+    name: &'static str,
+}
+
+const fn a(
+    source: SourceKind,
+    layout: &'static str,
+    rate: u32,
+    bits: Option<u8>,
+    kbps: Option<u32>,
+    lang: &'static str,
+    name: &'static str,
+) -> Audio {
+    Audio { source, layout, rate, bits, kbps, lang, name }
+}
+
+use SourceKind::{Ac3, Dts, Dts9624, DtsEs, DtsExpress, DtsHdHra, DtsHdMa, DtsX, Pcm, TrueHdAtmos};
+
+/// The files of the mockup: name, duration, size in GB, attachments, tracks.
+const ADD_OR_REPLACE: &[(&str, f64, f64, usize, &[Audio])] = &[
+    (
+        "Sicario (2015)",
+        7273.0,
+        58.4,
+        1,
+        &[
+            a(DtsHdMa, "7.1", 48_000, Some(24), None, "eng", "DTS-HD MA 7.1"),
+            a(Dts, "5.1(side)", 48_000, Some(24), Some(768), "ger", "DTS 5.1"),
+            a(Ac3, "stereo", 48_000, None, Some(192), "eng", "Commentary"),
+        ],
+    ),
+    (
+        "Planes 2 (2014)",
+        5027.0,
+        14.9,
+        0,
+        &[
+            a(Dts, "5.1(side)", 48_000, Some(24), Some(1509), "ger", "DTS 5.1"),
+            a(Dts, "5.1(side)", 48_000, Some(24), Some(1509), "eng", "DTS 5.1"),
+        ],
+    ),
+    (
+        "Blade Runner 2049 (2017)",
+        9831.0,
+        61.0,
+        1,
+        &[
+            a(DtsX, "7.1", 48_000, Some(24), None, "eng", "DTS:X"),
+            a(DtsExpress, "stereo", 48_000, Some(24), Some(192), "eng", "Commentary"),
+        ],
+    ),
+    ("Heat (1995)", 10234.0, 52.3, 0, &[a(DtsHdMa, "5.1(side)", 48_000, Some(24), None, "eng", "DTS-HD MA 5.1")]),
+    (
+        "Ronin (1998)",
+        7300.0,
+        35.6,
+        0,
+        &[
+            a(DtsHdHra, "7.1", 48_000, Some(24), Some(2046), "eng", "DTS-HD HRA 7.1"),
+            a(DtsHdHra, "5.1(side)", 48_000, Some(24), Some(1509), "spa", "DTS-HD HRA 5.1"),
+        ],
+    ),
+    (
+        "Gladiator (2000)",
+        9292.0,
+        6.8,
+        0,
+        &[
+            a(DtsEs, "6.1", 48_000, Some(24), Some(1509), "eng", "DTS-ES 6.1"),
+            a(Ac3, "5.1(side)", 48_000, None, Some(448), "eng", "AC-3 5.1"),
+        ],
+    ),
+    (
+        "Casino Royale (2006)",
+        8666.0,
+        44.7,
+        1,
+        &[
+            a(Pcm, "5.1(side)", 48_000, Some(24), None, "eng", "PCM 5.1"),
+            a(Ac3, "stereo", 48_000, None, Some(192), "eng", "Commentary"),
+        ],
+    ),
+    (
+        "Live in Concert (2005)",
+        6723.0,
+        21.3,
+        0,
+        &[
+            a(Dts9624, "5.1(side)", 96_000, Some(24), Some(1509), "eng", "DTS 96/24 5.1"),
+            a(Pcm, "stereo", 96_000, Some(24), None, "eng", "PCM 2.0"),
+        ],
+    ),
+    ("Arrival (2016)", 6972.0, 49.2, 1, &[a(TrueHdAtmos, "7.1", 48_000, Some(24), None, "eng", "TrueHD Atmos 7.1")]),
+];
+
+fn fill_add_or_replace(list: &mut FileList, selected: usize) {
+    for (i, &(name, duration, gb, attachments, audio)) in ADD_OR_REPLACE.iter().enumerate() {
+        let path = PathBuf::from(format!(r"D:\Movies\{name}\{name}.mkv"));
+        let plain = |id: u32, kind: TrackKind| Track {
+            id,
+            ffmpeg_index: id as usize,
+            kind,
+            codec: String::new(),
+            language: "eng".into(),
+            language_ietf: None,
+            name: None,
+            default: false,
+            forced: false,
+            enabled: true,
+            flags: TrackFlags::default(),
+            start_ns: 0,
+            frame_ns: None,
+            audio: None,
+        };
+        let mut tracks = vec![plain(0, TrackKind::Video)];
+        for (n, t) in audio.iter().enumerate() {
+            let id = n as u32 + 1;
+            let channels = match t.layout {
+                "7.1" => 8,
+                "6.1" => 7,
+                "5.1(side)" => 6,
+                _ => 2,
+            };
+            tracks.push(Track {
+                language: t.lang.into(),
+                name: Some(t.name.into()),
+                default: n == 0,
+                audio: Some(AudioInfo {
+                    source: t.source,
+                    codec_name: match t.source {
+                        Ac3 => "ac3",
+                        TrueHdAtmos => "truehd",
+                        Pcm => "pcm_s24le",
+                        _ => "dts",
+                    }
+                    .into(),
+                    profile: String::new(),
+                    channels,
+                    layout: ChannelLayout::parse(t.layout, channels),
+                    sample_rate: t.rate,
+                    bit_depth: t.bits,
+                    sample_fmt: if t.bits.is_some() { "s32p" } else { "fltp" }.into(),
+                    bit_rate: t.kbps.map(|k| k * 1000),
+                }),
+                ..plain(id, TrackKind::Audio)
+            });
+        }
+        let first_sub = tracks.len() as u32;
+        tracks.extend((first_sub..first_sub + 3).map(|id| plain(id, TrackKind::Subtitles)));
+        let info = MediaInfo {
+            path: path.clone(),
+            file_size: (gb * f64::from(1u32 << 30)) as u64,
+            duration: Some(duration),
+            title: None,
+            tracks,
+            attachments,
+            chapters: 24,
+        };
+        let mut setup = Setup::new(info);
+        // As drawn: both DTS tracks of Planes 2 replaced by E-AC-3.
+        if name.starts_with("Planes 2") {
+            setup.toggle_replace(1);
+            setup.toggle_replace(2);
+        }
+        let mut entry = Entry::new(path, (gb * f64::from(1u32 << 30)) as u64);
+        entry.probe = Probe::Ready(Box::new(setup));
+        entry.selected = i == selected;
+        list.push(entry);
     }
 }

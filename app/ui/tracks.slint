@@ -1,13 +1,14 @@
 // The Audio tracks pane of the approved mockup
 // (https://claude.ai/artifact/Ha4uhBH2R5dCT14fQNoCQW, screens 3 and 4): the
 // selected file's audio tracks, each followed by the new tracks made from it,
-// Add FLAC / Add TrueHD / Remove, the Default radio buttons, editable track
-// names, and the Destination with Browse… at the bottom. Step B2 of
-// docs/APP-PLAN.md.
+// the Default radio buttons, editable track names, and the Destination with
+// Browse… at the bottom. Step B2 of docs/APP-PLAN.md. App 0.2: each source
+// track's format list, Add and Replace/Keep, as the approved "Add or Replace"
+// mockup (https://claude.ai/artifact/1Ad459qYZgXegppCuvmxHr) draws them.
 
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { SmallButton, TextButton, Radio } from "controls.slint";
+import { SmallButton, TextButton, Radio, FormatCombo, FormatItem } from "controls.slint";
 
 export struct TrackRow {
     // A new track (indented, editable name, Remove) or a source track.
@@ -20,14 +21,23 @@ export struct TrackRow {
     language: string,
     name: string,
     is-default: bool,
-    flac-enabled: bool,
-    flac-tip: string,
-    truehd-enabled: bool,
-    truehd-tip: string,
+    // A source track left out of the new file (Replace).
+    dimmed: bool,
+    // Source rows: the format list, the recommended entry first.
+    formats: [FormatItem],
+    selected: int,
+    // Why the track offers nothing (Dolby tracks).
+    off-tip: string,
+    add-enabled: bool,
+    add-tip: string,
+    // "Replace", or "Keep" on a replaced track.
+    replace-label: string,
+    replace-enabled: bool,
+    replace-tip: string,
 }
 
 // Widths of the track table's columns, from the mockup's grid:
-// 76px 40px 170px 130px 100px minmax(0, 1fr) 230px.
+// 76px 40px 170px 130px 100px minmax(0, 1fr) 354px.
 component TrackColumns {
     in property <length> total;
     out property <length> default: 76px;
@@ -35,8 +45,8 @@ component TrackColumns {
     out property <length> codec: 170px;
     out property <length> format: 130px;
     out property <length> language: 100px;
-    out property <length> buttons: 230px;
-    out property <length> name: max(0px, root.total - 746px);
+    out property <length> buttons: 354px;
+    out property <length> name: max(0px, root.total - 870px);
 }
 
 component HeaderCell inherits Rectangle {
@@ -99,8 +109,9 @@ export component TracksPane inherits Rectangle {
     in property <string> problem-lead;
     in property <string> problem-rest;
 
-    // target: 0 = FLAC, 1 = TrueHD
-    callback add-track(int /* source id */, int /* target */);
+    callback choose-format(int /* source id */, int /* entry of the list */);
+    callback add-track(int /* source id */);
+    callback replace-track(int /* source id */);
     callback remove-track(int /* new-track index */);
     callback set-default(int /* row */);
     callback rename-track(int /* new-track index */, string);
@@ -236,7 +247,7 @@ export component TracksPane inherits Rectangle {
                     width: cols.default;
                     text: "Default";
                     left-padding: 16px;
-                    tip: "Players use this track unless you pick another one. New tracks aren't set as default automatically.";
+                    tip: "Players use this track unless you pick another one. New tracks aren't set as default automatically, unless they replace the default track.";
                 }
                 HeaderCell { width: cols.number; text: "#"; }
                 HeaderCell { width: cols.codec; text: "Codec"; }
@@ -257,18 +268,21 @@ export component TracksPane inherits Rectangle {
                         width: cols.default;
                         Radio {
                             x: 30px;
+                            opacity: row.dimmed ? 0.45 : 1;
                             checked: row.is-default;
-                            enabled: !root.locked;
+                            enabled: !root.locked && !row.dimmed;
                             accessible-name: "Make " + (row.name != "" ? row.name : row.codec) + " the default track";
                             selected => { root.set-default(index); }
                         }
                     }
                     Rectangle {
                         width: cols.number;
+                        opacity: row.dimmed ? 0.45 : 1;
                         Cell { x: 10px; width: parent.width - 20px; text: row.number; }
                     }
                     Rectangle {
                         width: cols.codec;
+                        opacity: row.dimmed ? 0.45 : 1;
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -291,10 +305,12 @@ export component TracksPane inherits Rectangle {
                     }
                     Rectangle {
                         width: cols.format;
+                        opacity: row.dimmed ? 0.45 : 1;
                         Cell { x: 10px; width: parent.width - 20px; text: row.format; }
                     }
                     Rectangle {
                         width: cols.language;
+                        opacity: row.dimmed ? 0.45 : 1;
                         Cell { x: 10px; width: parent.width - 20px; text: row.language; }
                         // "Spanish (es-419)" can be wider than the column.
                         Tooltip { text: @markdown("\{row.language}"); }
@@ -311,6 +327,7 @@ export component TracksPane inherits Rectangle {
                             edited(text) => { root.rename-track(row.key, text); }
                         }
                         if !row.is-new: Cell {
+                            opacity: row.dimmed ? 0.45 : 1;
                             x: 19px;
                             width: parent.width - 29px;
                             text: row.name;
@@ -323,19 +340,33 @@ export component TracksPane inherits Rectangle {
                             alignment: end;
                             padding-right: 12px;
                             spacing: 6px;
-                            if !row.is-new: SmallButton {
+                            if !row.is-new: FormatCombo {
                                 y: 5px;
-                                text: "Add FLAC";
-                                enabled: row.flac-enabled && !root.locked;
-                                tip: row.flac-tip;
-                                clicked => { root.add-track(row.key, 0); }
+                                items: row.formats.length > 0 ? row.formats : [{ label: "", tip: "" }];
+                                selected: row.selected;
+                                enabled: row.formats.length > 0 && !root.locked;
+                                off-tip: row.off-tip;
+                                accessible-name: "Format of the new track made from track " + row.number;
+                                picked(i) => { root.choose-format(row.key, i); }
                             }
                             if !row.is-new: SmallButton {
                                 y: 5px;
-                                text: "Add TrueHD";
-                                enabled: row.truehd-enabled && !root.locked;
-                                tip: row.truehd-tip;
-                                clicked => { root.add-track(row.key, 1); }
+                                text: "Add";
+                                padding-x: 12px;
+                                enabled: row.add-enabled && !root.locked;
+                                tip: row.formats.length > 0 ? row.add-tip : row.off-tip;
+                                accessible-name: "Add a new track made from track " + row.number;
+                                clicked => { root.add-track(row.key); }
+                            }
+                            if !row.is-new: SmallButton {
+                                y: 5px;
+                                width: 70px;
+                                padding-x: 0px;
+                                text: row.replace-label;
+                                enabled: row.replace-enabled && !root.locked;
+                                tip: row.formats.length > 0 ? row.replace-tip : row.off-tip;
+                                accessible-name: row.replace-label + " track " + row.number;
+                                clicked => { root.replace-track(row.key); }
                             }
                             if row.is-new: TextButton {
                                 y: 5px;

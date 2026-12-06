@@ -1,6 +1,6 @@
 # Leaving the original track out of the new file
 
-2026-12-05. Plan only: nothing is built until Chris gives the GO.
+2026-12-05. Plan only: Chris gave the GO on 2026-12-06 and it was built in app 0.2; what was built, measured and changed from this plan is in `app-020-add-or-replace.md`.
 
 **2026-12-06: this feature is now the Replace button of `add-or-replace.md`** (format
 list + Add + Replace on each source row). The safety rules and default state of §4

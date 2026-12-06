@@ -6,7 +6,7 @@
 
 use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -79,6 +79,8 @@ pub(crate) struct Running {
     watcher: Option<JoinHandle<()>>,
     stderr: Option<JoinHandle<String>>,
     pub stdout: Option<ChildStdout>,
+    /// Set when the command was given `Stdio::piped()` for its input.
+    pub stdin: Option<ChildStdin>,
 }
 
 impl Running {
@@ -90,6 +92,7 @@ impl Running {
         let mut child = cmd.spawn()?;
         job::adopt(&child);
         let out = child.stdout.take();
+        let input = child.stdin.take();
         let mut err = child.stderr.take().expect("stderr is piped");
         let stderr = std::thread::spawn(move || {
             let mut keep = Vec::new();
@@ -122,7 +125,7 @@ impl Running {
                 }
             })
         };
-        Ok(Running { child, done, watcher: Some(watcher), stderr: Some(stderr), stdout: out })
+        Ok(Running { child, done, watcher: Some(watcher), stderr: Some(stderr), stdout: out, stdin: input })
     }
 
     /// Kills the child now (used when the caller gives up on it).
@@ -132,6 +135,7 @@ impl Running {
 
     /// Waits for the child to end. Returns its exit status and error output.
     pub(crate) fn wait(mut self) -> io::Result<(ExitStatus, String)> {
+        drop(self.stdin.take());
         drop(self.stdout.take());
         let status = loop {
             // Poll so that the watcher can take the lock to kill the child.

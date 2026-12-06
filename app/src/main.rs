@@ -432,7 +432,7 @@ fn refresh_editor(app: &AppWindow, state: &State) {
     let rows: Vec<TrackRow> = setup.rows().iter().map(track_row_of).collect();
     if state.tracks.row_count() == rows.len() {
         for (i, row) in rows.into_iter().enumerate() {
-            if state.tracks.row_data(i).as_ref() != Some(&row) {
+            if !state.tracks.row_data(i).is_some_and(|old| same_row(&old, &row)) {
                 state.tracks.set_row_data(i, row);
             }
         }
@@ -467,6 +467,16 @@ fn row_of(e: &files::Entry) -> FileRow {
     }
 }
 
+/// Whether two rows show the same (models compare by identity, so the
+/// format lists are compared entry by entry). Rows that didn't change are
+/// left alone, so an open format list or a text box being typed in stays.
+fn same_row(a: &TrackRow, b: &TrackRow) -> bool {
+    let items = |r: &TrackRow| r.formats.iter().collect::<Vec<FormatItem>>();
+    let mut a2 = a.clone();
+    a2.formats = b.formats.clone();
+    a2 == *b && items(a) == items(b)
+}
+
 fn track_row_of(t: &editor::TrackView) -> TrackRow {
     let (is_new, key) = match t.row {
         RowRef::Source(id) => (false, id as i32),
@@ -481,10 +491,21 @@ fn track_row_of(t: &editor::TrackView) -> TrackRow {
         language: t.language.as_str().into(),
         name: t.name.as_str().into(),
         is_default: t.is_default,
-        flac_enabled: t.add_flac.enabled,
-        flac_tip: t.add_flac.tip.as_str().into(),
-        truehd_enabled: t.add_truehd.enabled,
-        truehd_tip: t.add_truehd.tip.as_str().into(),
+        dimmed: t.dimmed,
+        formats: Rc::new(slint::VecModel::from(
+            t.formats
+                .iter()
+                .map(|f| FormatItem { label: f.label.as_str().into(), tip: f.tip.as_str().into() })
+                .collect::<Vec<_>>(),
+        ))
+        .into(),
+        selected: t.selected as i32,
+        off_tip: t.off_tip.as_str().into(),
+        add_enabled: t.add.enabled,
+        add_tip: t.add.tip.as_str().into(),
+        replace_label: t.replace.label.as_str().into(),
+        replace_enabled: t.replace.enabled,
+        replace_tip: t.replace.tip.as_str().into(),
     }
 }
 
@@ -533,17 +554,25 @@ fn edit_current(app: &AppWindow, state: &Rc<RefCell<State>>, refresh_after: bool
     }
 }
 
-/// Startup check `--add-tracks`: every new track the first audio track of
-/// each file offers.
+/// Startup check `--add-tracks`: every new track each audio track of each
+/// file offers, and Replace on the first track whose recommended format is
+/// E-AC-3 (CI converts its test film this way, so the queue goes through
+/// every encoder, the sound check and a left-out track on Windows).
 fn add_offered_tracks(app: &AppWindow, state: &Rc<RefCell<State>>) {
     let mut s = state.borrow_mut();
     let count = s.list.entries().len();
     for i in 0..count {
         if let Some(setup) = s.list.get_mut(i).and_then(files::Entry::setup_mut) {
-            let first = setup.info.audio_tracks().next().map(|t| t.id);
-            if let Some(id) = first {
-                setup.add(id, Target::Flac);
-                setup.add(id, Target::TrueHd);
+            let offers: Vec<(u32, app_core::Offer)> =
+                setup.info.audio_tracks().filter_map(|t| Some((t.id, app_core::offer(t)?))).collect();
+            for (id, offer) in &offers {
+                for f in &offer.formats {
+                    setup.add(*id, f.target);
+                }
+            }
+            let lossy = offers.iter().find(|(_, o)| o.recommended().is_some_and(|f| f.target == Target::Eac3));
+            if let Some((id, _)) = lossy {
+                setup.toggle_replace(*id);
             }
         }
     }
@@ -562,12 +591,23 @@ fn wire(app: &AppWindow, state: &Rc<RefCell<State>>) {
 /// The Audio tracks pane's buttons, radio buttons and text boxes.
 fn wire_editor(app: &AppWindow, state: &Rc<RefCell<State>>) {
     let (weak, st) = (app.as_weak(), state.clone());
-    app.on_add_track(move |source, target| {
+    app.on_choose_format(move |source, index| {
         let Some(app) = weak.upgrade() else { return };
-        let target = if target == 1 { Target::TrueHd } else { Target::Flac };
+        edit_current(&app, &st, true, |s| s.choose(source.max(0) as u32, index.max(0) as usize));
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_add_track(move |source| {
+        let Some(app) = weak.upgrade() else { return };
         edit_current(&app, &st, true, |s| {
-            s.add(source.max(0) as u32, target);
+            s.add_chosen(source.max(0) as u32);
         });
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_replace_track(move |source| {
+        let Some(app) = weak.upgrade() else { return };
+        edit_current(&app, &st, true, |s| s.toggle_replace(source.max(0) as u32));
     });
 
     let (weak, st) = (app.as_weak(), state.clone());
@@ -1441,18 +1481,30 @@ mod ui_tests {
         assert_eq!(app.get_status_left(), "12 files · 6 ready");
         assert_eq!(app.get_copied(), "Video, subtitles, chapters and attachments are copied over unchanged.");
 
-        // Add TrueHD on the first track: a new row right after the FLAC copy.
-        let add_truehd = find(&app, "Add TrueHD");
-        assert_eq!(add_truehd.len(), 3);
+        // Each format list starts on its recommended format.
+        let combo = |n: u32| find(&app, &format!("Format of the new track made from track {n}"));
+        assert_eq!(combo(1)[0].accessible_value().unwrap(), "TrueHD 7.1 (Recommended)");
+        assert_eq!(combo(2)[0].accessible_value().unwrap(), "TrueHD 6.1 (Recommended)");
         // AC-3: off, and the tooltip says why.
-        assert_eq!(add_truehd[2].accessible_enabled(), Some(false));
-        assert!(add_truehd[2].accessible_description().unwrap().contains("plays on the soundbar"));
-        click(&app, "Add TrueHD", 0);
+        let add_ac3 = find(&app, "Add a new track made from track 3");
+        assert_eq!(add_ac3[0].accessible_enabled(), Some(false));
+        assert!(add_ac3[0].accessible_description().unwrap().contains("plays on the soundbar"));
+        assert_eq!(combo(3)[0].accessible_enabled(), Some(false));
+
+        // Add on the first track: TrueHD, a new row right after the FLAC copy.
+        click(&app, "Add a new track made from track 1", 0);
         assert_eq!(codecs(&app), ["DTS-HD MA 7.1", "FLAC 7.1", "TrueHD 7.1", "DTS-HD HRA 6.1", "AC-3 2.0"]);
         assert_eq!(app.get_files().row_data(0).unwrap().new_tracks, "FLAC 7.1, TrueHD 7.1");
-        // Both copies taken: the first row's buttons are off.
-        assert_eq!(find(&app, "Add TrueHD")[0].accessible_enabled(), Some(false));
-        assert_eq!(find(&app, "Add FLAC")[0].accessible_enabled(), Some(false));
+        // TrueHD is taken: Add is off and says so; picking E-AC-3 turns it on.
+        let add = find(&app, "Add a new track made from track 1");
+        assert_eq!(add[0].accessible_enabled(), Some(false));
+        assert_eq!(add[0].accessible_description().unwrap(), "This track already has a TrueHD 7.1 copy.");
+        app.invoke_choose_format(1, 1);
+        settle();
+        assert_eq!(combo(1)[0].accessible_value().unwrap(), "E-AC-3 5.1");
+        assert_eq!(find(&app, "Add a new track made from track 1")[0].accessible_enabled(), Some(true));
+        app.invoke_choose_format(1, 0);
+        settle();
 
         // Make the TrueHD track the default.
         click(&app, "Make TrueHD 7.1 the default track", 0);
@@ -1485,12 +1537,24 @@ mod ui_tests {
         dest[0].set_accessible_value(r"E:\New\Sicario.mkv");
         assert_eq!(plan(&state, 0).destination, Path::new(r"E:\New\Sicario.mkv"));
 
+        // Replace track 2: TrueHD 6.1 goes in its place, its row dims and
+        // the button reads Keep; the line under the table says it's left out.
+        click(&app, "Replace track 2", 0);
+        assert_eq!(plan(&state, 0).left_out, [2]);
+        assert_eq!(codecs(&app), ["DTS-HD MA 7.1", "TrueHD 7.1", "DTS-HD HRA 6.1", "TrueHD 6.1", "AC-3 2.0"]);
+        assert!(app.get_tracks().row_data(2).unwrap().dimmed);
+        assert!(app.get_copied().ends_with(" Track 2 is left out."), "{}", app.get_copied());
+        click(&app, "Keep track 2", 0);
+        assert!(plan(&state, 0).left_out.is_empty());
+        assert!(!app.get_tracks().row_data(2).unwrap().dimmed);
+        click(&app, "Remove the new TrueHD 6.1 track", 0);
+
         // Another file shows its own tracks and destination; back again keeps the edits.
         press_row(&app, 6, false);
         assert_eq!(codecs(&app), ["DTS-HD MA 7.1", "DTS-HD HRA 6.1", "AC-3 2.0"]);
         assert_eq!(app.get_files().row_data(6).unwrap().status, "No changes");
         assert!(find(&app, "Destination")[0].accessible_value().unwrap().contains("No Country for Old Men"));
-        click(&app, "Add FLAC", 1);
+        click(&app, "Add a new track made from track 2", 0);
         assert_eq!(app.get_files().row_data(6).unwrap().status, "Ready");
         assert_eq!(app.get_status_left(), "12 files · 7 ready");
         press_row(&app, 0, false);
@@ -1531,7 +1595,7 @@ mod ui_tests {
         assert!(app.get_problem_rest().starts_with("Put it back"));
         assert!(!app.get_editor_locked());
         // Changing a failed file makes it Ready again.
-        click(&app, "Add TrueHD", 0);
+        click(&app, "Add a new track made from track 1", 0);
         assert_eq!(app.get_files().row_data(0).unwrap().status, "Ready");
         assert!(app.get_start_visible() && app.get_start_enabled());
         click(&app, "Retry failed", 0);

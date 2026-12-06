@@ -149,6 +149,41 @@ impl ChannelLayout {
     }
 }
 
+impl ChannelLayout {
+    /// A layout from WAVE mask bits, in FFmpeg's order (ascending bits).
+    pub fn from_mask(mask: u32) -> ChannelLayout {
+        let channels: Vec<u32> = CHANNELS.iter().map(|(_, b)| *b).filter(|b| mask & b != 0).collect();
+        let names = channels.iter().map(|&b| channel_name(b)).collect::<Vec<_>>().join("+");
+        let description = NAMED.iter().find(|(_, l)| *l == names).map(|(n, _)| (*n).to_string()).unwrap_or(names);
+        ChannelLayout { description, channels }
+    }
+
+    /// FFmpeg's name of each channel, in decoded order ("FL", "LFE").
+    pub fn names(&self) -> Vec<&'static str> {
+        self.channels.iter().map(|&b| channel_name(b)).collect()
+    }
+
+    /// FFmpeg's description to pass to `-ch_layout` ("5.1(side)", "FL+FR+LFE").
+    pub fn ffmpeg_name(&self) -> String {
+        self.names().join("+")
+    }
+
+    /// "7.1", "5.1", "2.0", "1.0", as the app's Codec column writes it;
+    /// FFmpeg's name for layouts TrueHD can't carry ("7.1 (wide)").
+    pub fn label(&self) -> String {
+        match self.short_name().as_str() {
+            "mono" => "1.0".into(),
+            "stereo" => "2.0".into(),
+            "" => format!("{} ch", self.channels.len()),
+            other => other.to_string(),
+        }
+    }
+}
+
+fn channel_name(bit: u32) -> &'static str {
+    CHANNELS.iter().find(|(_, b)| *b == bit).map_or("?", |(n, _)| n)
+}
+
 fn bit(name: &str) -> Option<u32> {
     CHANNELS.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
 }

@@ -1,15 +1,22 @@
 //! One file's setup, as the Audio tracks pane shows it (step B2 of
 //! `docs/APP-PLAN.md`): what each column of the file list and the track table
-//! says, and what Add FLAC, Add TrueHD, Remove, Default, Track name and
-//! Destination do to the file's [`Plan`]. No Slint here, so all of it is
-//! tested without a window; `main.rs` copies the results into the UI.
+//! says, and what the format list, Add, Replace/Keep, Remove, Default,
+//! Track name and Destination do to the file's [`Plan`]. No Slint here, so
+//! all of it is tested without a window; `main.rs` copies the results into
+//! the UI.
 //!
-//! Wording follows the approved mockup and its second text pass
-//! (`/mnt/project-files/mockup/text-pass.md`).
+//! Wording follows the approved mockups (app 0.1: screens 3 and 4 and the
+//! text pass in `/mnt/project-files/mockup/text-pass.md`; app 0.2: "Add or
+//! Replace", https://claude.ai/artifact/1Ad459qYZgXegppCuvmxHr, see
+//! `docs/research/add-or-replace.md`).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use app_core::{offer, AudioInfo, ChannelLayout, DefaultAudio, MediaInfo, Plan, SourceKind, Target, Track, TrackKind};
+use app_core::{
+    offer, rate_label, AudioInfo, ChannelLayout, DefaultAudio, MediaInfo, Offer, Plan, SourceKind, Target, Track,
+    TrackKind,
+};
 
 /// What the app knows about a file in the list.
 #[derive(Debug, Clone)]
@@ -30,6 +37,9 @@ pub enum Probe {
 pub struct Setup {
     pub info: MediaInfo,
     pub plan: Plan,
+    /// The format picked in each source track's list (mkvmerge ID to
+    /// target); the recommended one while the user hasn't picked another.
+    chosen: BTreeMap<u32, Target>,
 }
 
 /// A row of the track table that can be the default track.
@@ -41,13 +51,24 @@ pub enum RowRef {
     New(usize),
 }
 
-/// Add FLAC or Add TrueHD on a source row.
+/// Add or Replace/Keep on a source row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AddButton {
+pub struct RowButton {
+    pub label: String,
     pub enabled: bool,
-    /// Why it's disabled, shown as its tooltip; empty when there's nothing to explain.
     pub tip: String,
 }
+
+/// An entry of a source row's format list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatItem {
+    /// "TrueHD 7.1 (Recommended)", "E-AC-3 5.1".
+    pub label: String,
+    pub tip: String,
+}
+
+/// The suffix of the recommended entry, as Windows 11 Settings writes it.
+pub const RECOMMENDED: &str = " (Recommended)";
 
 /// One row of the track table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,8 +83,19 @@ pub struct TrackView {
     pub language: String,
     pub name: String,
     pub is_default: bool,
-    pub add_flac: AddButton,
-    pub add_truehd: AddButton,
+    /// A source track left out of the new file (Replace): drawn dimmed, its
+    /// Default button off.
+    pub dimmed: bool,
+    /// Source rows: the format list, the recommended entry first; empty
+    /// when the track offers nothing.
+    pub formats: Vec<FormatItem>,
+    /// The entry picked in the list.
+    pub selected: usize,
+    /// Why the track offers nothing (Dolby tracks): the tooltip of the list
+    /// and its buttons.
+    pub off_tip: String,
+    pub add: RowButton,
+    pub replace: RowButton,
 }
 
 /// The columns of a file's row in the file list.
@@ -93,31 +125,99 @@ pub enum StatusKind {
 impl Setup {
     pub fn new(info: MediaInfo) -> Setup {
         let plan = Plan::new(&info);
-        Setup { info, plan }
+        Setup { info, plan, chosen: BTreeMap::new() }
+    }
+
+    fn offer_of(&self, source: u32) -> Option<Offer> {
+        self.info.track(source).and_then(offer)
+    }
+
+    /// The format picked in the list of track `source`.
+    pub fn chosen(&self, source: u32) -> Option<Target> {
+        let offer = self.offer_of(source)?;
+        let picked = self.chosen.get(&source).copied().filter(|t| offer.get(*t).is_ok());
+        picked.or_else(|| offer.recommended().map(|f| f.target))
+    }
+
+    /// Picks entry `index` of track `source`'s format list.
+    pub fn choose(&mut self, source: u32, index: usize) {
+        if let Some(f) = self.offer_of(source).and_then(|o| o.formats.get(index).cloned()) {
+            self.chosen.insert(source, f.target);
+        }
+    }
+
+    /// Add: a copy of track `source` in the format picked in its list.
+    pub fn add_chosen(&mut self, source: u32) -> bool {
+        match self.chosen(source) {
+            Some(target) => self.add(source, target),
+            None => false,
+        }
     }
 
     /// Adds a new track; returns false if the source track doesn't offer it
     /// or already has it.
     pub fn add(&mut self, source: u32, target: Target) -> bool {
-        let Ok(i) = self.plan.add(&self.info, source, target) else { return false };
-        if let Some(track) = self.info.track(source) {
-            self.plan.new_tracks[i].name = new_track_name(track, target);
+        self.plan.add(&self.info, source, target).is_ok()
+    }
+
+    fn has_new(&self, source: u32) -> bool {
+        self.plan.new_tracks.iter().any(|n| n.source == source)
+    }
+
+    pub fn is_left_out(&self, source: u32) -> bool {
+        self.plan.left_out.contains(&source)
+    }
+
+    /// Replace, or Keep on a track that is replaced. Replace adds the picked
+    /// format (unless the track already has it) and leaves the track out of
+    /// the new file; if it was the default track, its first new track takes
+    /// that place. Keep copies the track to the new file again.
+    pub fn toggle_replace(&mut self, source: u32) {
+        if self.is_left_out(source) {
+            self.plan.left_out.retain(|&id| id != source);
+            return;
         }
-        true
+        let Some(target) = self.chosen(source) else { return };
+        let taken = self.plan.new_tracks.iter().any(|n| n.source == source && n.target == target);
+        if !taken && !self.add(source, target) {
+            return;
+        }
+        let was_default = self.shown_default() == Some(RowRef::Source(source));
+        self.plan.left_out.push(source);
+        if was_default {
+            self.plan.default_audio = self.first_new(source).map_or(DefaultAudio::Unchanged, DefaultAudio::New);
+        }
+    }
+
+    fn first_new(&self, source: u32) -> Option<usize> {
+        self.plan.new_tracks.iter().position(|n| n.source == source)
     }
 
     /// Removes new track `index`. If it was the default, the default goes
-    /// back to what the source file has.
+    /// back to what the source file has. Removing the last new track of a
+    /// replaced track keeps that track again.
     pub fn remove(&mut self, index: usize) {
         if index >= self.plan.new_tracks.len() {
             return;
         }
-        self.plan.new_tracks.remove(index);
+        let source = self.plan.new_tracks.remove(index).source;
         self.plan.default_audio = match self.plan.default_audio {
             DefaultAudio::New(i) if i == index => DefaultAudio::Unchanged,
             DefaultAudio::New(i) if i > index => DefaultAudio::New(i - 1),
             d => d,
         };
+        if !self.has_new(source) {
+            self.plan.left_out.retain(|&id| id != source);
+        }
+        // The source's own default track may be left out: its first new
+        // track stands in for it.
+        if self.plan.default_audio == DefaultAudio::Unchanged {
+            if let Some(t) = self.info.audio_tracks().find(|t| t.default).filter(|t| self.is_left_out(t.id)) {
+                if let Some(i) = self.first_new(t.id) {
+                    self.plan.default_audio = DefaultAudio::New(i);
+                }
+            }
+        }
     }
 
     pub fn rename(&mut self, index: usize, name: &str) {
@@ -134,7 +234,7 @@ impl Setup {
 
     /// The Default radio button picked on `row`.
     pub fn set_default(&mut self, row: RowRef) {
-        if self.shown_default() == Some(row) {
+        if self.shown_default() == Some(row) || matches!(row, RowRef::Source(id) if self.is_left_out(id)) {
             return;
         }
         self.plan.default_audio = match row {
@@ -162,13 +262,54 @@ impl Setup {
         for (n, track) in self.info.audio_tracks().enumerate() {
             let Some(a) = track.audio.as_ref() else { continue };
             let offer = offer(track);
-            let button = |target: Target| -> AddButton {
-                let taken = self.plan.new_tracks.iter().any(|t| t.source == track.id && t.target == target);
-                match offer.as_ref().map(|o| o.get(target)) {
-                    Some(Ok(())) => AddButton { enabled: !taken, tip: String::new() },
-                    Some(Err(reason)) => AddButton { enabled: false, tip: reason.to_string() },
-                    None => AddButton::default(),
+            let formats: Vec<FormatItem> = offer
+                .iter()
+                .flat_map(|o| o.formats.iter())
+                .enumerate()
+                .map(|(i, f)| FormatItem {
+                    label: if i == 0 { format!("{}{RECOMMENDED}", f.label()) } else { f.label() },
+                    tip: f.tip.clone(),
+                })
+                .collect();
+            let chosen = self.chosen(track.id);
+            let picked = offer.as_ref().zip(chosen).and_then(|(o, t)| o.get(t).ok().cloned());
+            let selected =
+                offer.as_ref().zip(chosen).and_then(|(o, t)| o.formats.iter().position(|f| f.target == t)).unwrap_or(0);
+            let left_out = self.is_left_out(track.id);
+            let (add, replace) = match &picked {
+                Some(f) => {
+                    let label = f.label();
+                    let taken = self.plan.new_tracks.iter().any(|t| t.source == track.id && t.target == f.target);
+                    let add = RowButton {
+                        label: "Add".into(),
+                        enabled: !taken,
+                        tip: if taken {
+                            format!("This track already has a {label} copy.")
+                        } else {
+                            format!("Add a {label} track and keep this one.")
+                        },
+                    };
+                    let replace = if left_out {
+                        RowButton {
+                            label: "Keep".into(),
+                            enabled: true,
+                            tip: "Copy this track to the new file again.".into(),
+                        }
+                    } else {
+                        RowButton {
+                            label: "Replace".into(),
+                            enabled: true,
+                            tip: format!(
+                                "Put {label} in place of this track. The new track is checked against it first."
+                            ),
+                        }
+                    };
+                    (add, replace)
                 }
+                None => (
+                    RowButton { label: "Add".into(), ..RowButton::default() },
+                    RowButton { label: "Replace".into(), ..RowButton::default() },
+                ),
             };
             rows.push(TrackView {
                 row: RowRef::Source(track.id),
@@ -179,30 +320,52 @@ impl Setup {
                 language: language_label(track),
                 name: track.name.clone().unwrap_or_default(),
                 is_default: default == Some(RowRef::Source(track.id)),
-                add_flac: button(Target::Flac),
-                add_truehd: button(Target::TrueHd),
+                dimmed: left_out,
+                formats,
+                selected,
+                off_tip: offer.as_ref().and_then(|o| o.reason()).map(ToString::to_string).unwrap_or_default(),
+                add,
+                replace,
             });
             for (i, new) in self.plan.new_tracks.iter().enumerate().filter(|(_, t)| t.source == track.id) {
+                let f = offer.as_ref().and_then(|o| o.get(new.target).ok());
                 rows.push(TrackView {
                     row: RowRef::New(i),
                     source: track.id,
                     number: String::new(),
-                    codec: format!("{} {}", new.target.name(), layout_label(&a.layout)),
-                    format: format_label(a),
+                    codec: new_track_name(track, new.target),
+                    format: f.map(|f| f.detail()).unwrap_or_else(|| format_label(a)),
                     language: language_label(track),
                     name: new.name.clone(),
                     is_default: default == Some(RowRef::New(i)),
-                    add_flac: AddButton::default(),
-                    add_truehd: AddButton::default(),
+                    dimmed: false,
+                    formats: Vec::new(),
+                    selected: 0,
+                    off_tip: String::new(),
+                    add: RowButton::default(),
+                    replace: RowButton::default(),
                 });
             }
         }
         rows
     }
 
-    /// The line under the track table: what else the new file gets unchanged.
+    /// The line under the track table: what else the new file gets
+    /// unchanged, and which audio tracks are left out.
     pub fn copied_line(&self) -> String {
-        copied_line(&self.info)
+        let numbers: Vec<String> = self
+            .info
+            .audio_tracks()
+            .enumerate()
+            .filter(|(_, t)| self.is_left_out(t.id))
+            .map(|(n, _)| (n + 1).to_string())
+            .collect();
+        let left = match numbers.split_last() {
+            None => String::new(),
+            Some((one, [])) => format!("Track {one} is left out."),
+            Some((last, rest)) => format!("Tracks {} and {last} are left out.", rest.join(", ")),
+        };
+        [copied_line(&self.info), left].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
     }
 
     /// "FLAC 7.1, TrueHD 7.1" for the file list's New tracks column.
@@ -210,10 +373,7 @@ impl Setup {
         self.plan
             .new_tracks
             .iter()
-            .filter_map(|n| {
-                let a = self.info.track(n.source)?.audio.as_ref()?;
-                Some(format!("{} {}", n.target.name(), layout_label(&a.layout)))
-            })
+            .filter_map(|n| Some(new_track_name(self.info.track(n.source)?, n.target)))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -279,12 +439,10 @@ pub fn copied_line(info: &MediaInfo) -> String {
     line
 }
 
-/// The name a new track gets: "TrueHD 7.1", "FLAC 2.0".
+/// The name a new track gets, and its Codec column: "TrueHD 7.1",
+/// "E-AC-3 5.1", "FLAC 2.0".
 pub fn new_track_name(track: &Track, target: Target) -> String {
-    match track.audio.as_ref() {
-        Some(a) => format!("{} {}", target.name(), layout_label(&a.layout)),
-        None => target.name().to_string(),
-    }
+    app_core::default_name(track, target)
 }
 
 /// The codec as the mockup writes it: "DTS-HD MA 7.1", "AC-3 2.0".
@@ -294,6 +452,9 @@ pub fn codec_label(a: &AudioInfo) -> String {
         SourceKind::DtsX => "DTS:X".to_string(),
         SourceKind::DtsHdHra => "DTS-HD HRA".to_string(),
         SourceKind::Dts => "DTS".to_string(),
+        SourceKind::DtsEs => "DTS-ES".to_string(),
+        SourceKind::Dts9624 => "DTS 96/24".to_string(),
+        SourceKind::DtsExpress => "DTS Express".to_string(),
         SourceKind::TrueHd => "TrueHD".to_string(),
         SourceKind::TrueHdAtmos => "TrueHD Atmos".to_string(),
         SourceKind::Eac3 { atmos: false } => "E-AC-3".to_string(),
@@ -317,13 +478,16 @@ pub fn layout_label(layout: &ChannelLayout) -> String {
     }
 }
 
-/// "48 kHz, 24-bit"; only the rate when the codec has no fixed bit depth.
+/// "48 kHz, 24-bit" for lossless tracks, "48 kHz, 768 kbps" for lossy DTS
+/// (the bitrate decides the E-AC-3 copy's); only the rate for Dolby's lossy
+/// codecs.
 pub fn format_label(a: &AudioInfo) -> String {
-    let rate = if a.sample_rate.is_multiple_of(1000) {
-        format!("{} kHz", a.sample_rate / 1000)
-    } else {
-        format!("{:.1} kHz", f64::from(a.sample_rate) / 1000.0)
-    };
+    let rate = rate_label(a.sample_rate);
+    if a.source.is_dts() && !a.source.is_lossless() {
+        if let Some(bps) = a.bit_rate {
+            return format!("{rate}, {} kbps", bps / 1000);
+        }
+    }
     let lossy_dolby = matches!(a.source, SourceKind::Ac3 | SourceKind::Eac3 { .. });
     match a.bit_depth {
         Some(bits) if !lossy_dolby => format!("{rate}, {bits}-bit"),
@@ -425,6 +589,7 @@ pub(crate) mod tests {
                 sample_rate: 48000,
                 bit_depth: bits,
                 sample_fmt: if bits.is_some() { "s32p" } else { "fltp" }.into(),
+                bit_rate: None,
             }),
         }
     }
@@ -456,27 +621,110 @@ pub(crate) mod tests {
     #[test]
     fn rows_follow_the_mockup() {
         let mut s = Setup::new(sicario());
-        assert!(s.add(1, Target::Flac));
-        assert!(s.add(1, Target::TrueHd));
+        // Nothing is added until Add or Replace (Chris, 2026-12-06).
+        assert!(s.plan.new_tracks.is_empty());
+        let rows = s.rows();
+        let labels: Vec<&str> = rows[0].formats.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["TrueHD 7.1 (Recommended)", "E-AC-3 5.1", "AC-3 5.1", "FLAC 7.1"]);
+        assert_eq!(rows[0].selected, 0);
+        assert_eq!(
+            rows[0].add,
+            RowButton { label: "Add".into(), enabled: true, tip: "Add a TrueHD 7.1 track and keep this one.".into() }
+        );
+        assert_eq!(
+            rows[0].replace.tip,
+            "Put TrueHD 7.1 in place of this track. The new track is checked against it first."
+        );
+        assert!(rows[0].formats[1].tip.contains("own 5.1 downmix"), "{}", rows[0].formats[1].tip);
+        // HRA 6.1: TrueHD keeps every channel, so it comes first.
+        assert_eq!(rows[1].formats[0].label, "TrueHD 6.1 (Recommended)");
+        // AC-3: nothing to pick, and the tooltip says why (Chris, 2026-12-01).
+        assert!(rows[2].formats.is_empty() && !rows[2].add.enabled && !rows[2].replace.enabled);
+        assert_eq!(rows[2].off_tip, "Dolby Digital plays on the soundbar as it is. A copy would only be bigger.");
+
+        // Pick E-AC-3 and add it, then FLAC.
+        s.choose(1, 1);
+        assert!(s.add_chosen(1));
+        s.choose(1, 3);
+        assert!(s.add_chosen(1));
         let rows = s.rows();
         let codecs: Vec<&str> = rows.iter().map(|r| r.codec.as_str()).collect();
-        assert_eq!(codecs, ["DTS-HD MA 7.1", "FLAC 7.1", "TrueHD 7.1", "DTS-HD HRA 6.1", "AC-3 2.0"]);
+        assert_eq!(codecs, ["DTS-HD MA 7.1", "E-AC-3 5.1", "FLAC 7.1", "DTS-HD HRA 6.1", "AC-3 2.0"]);
         let numbers: Vec<&str> = rows.iter().map(|r| r.number.as_str()).collect();
         assert_eq!(numbers, ["1", "", "", "2", "3"]);
+        assert_eq!(rows[0].selected, 3);
         assert_eq!(rows[0].format, "48 kHz, 24-bit");
+        assert_eq!(rows[1].format, "48 kHz, 1024 kbps");
+        assert_eq!(rows[2].format, "48 kHz, 24-bit");
         assert_eq!(rows[4].format, "48 kHz");
         assert_eq!(rows[3].language, "German");
-        assert_eq!(rows[1].name, "FLAC 7.1");
+        assert_eq!(rows[1].name, "E-AC-3 5.1");
         assert_eq!(rows[4].name, "Commentary");
-        // Both copies taken: the buttons of track 1 are off, without a tooltip.
-        assert_eq!(rows[0].add_flac, AddButton { enabled: false, tip: String::new() });
-        // 6.1 is offered as TrueHD since Arc test 3.
-        assert!(rows[3].add_truehd.enabled);
-        // AC-3: both off, with the reason (Chris, 2026-12-01).
-        assert!(!rows[4].add_flac.enabled && !rows[4].add_truehd.enabled);
-        assert!(rows[4].add_truehd.tip.contains("plays on the soundbar"), "{}", rows[4].add_truehd.tip);
-        assert_eq!(s.new_tracks_label(), "FLAC 7.1, TrueHD 7.1");
+        // FLAC is picked and taken: Add is off and says so.
+        assert!(!rows[0].add.enabled);
+        assert_eq!(rows[0].add.tip, "This track already has a FLAC 7.1 copy.");
+        assert_eq!(s.new_tracks_label(), "E-AC-3 5.1, FLAC 7.1");
         assert_eq!(s.copied_line(), "Video, subtitles, chapters and attachments are copied over unchanged.");
+    }
+
+    #[test]
+    fn replace_leaves_the_track_out_and_keep_brings_it_back() {
+        let mut s = Setup::new(sicario());
+        assert_eq!(s.shown_default(), Some(RowRef::Source(1)));
+        // Replace the default track with its recommended format.
+        s.toggle_replace(1);
+        assert_eq!(s.plan.left_out, [1]);
+        assert_eq!(s.plan.new_tracks.len(), 1);
+        assert_eq!(s.plan.new_tracks[0].target, Target::TrueHd);
+        // Its new track takes the default.
+        assert_eq!(s.plan.default_audio, DefaultAudio::New(0));
+        s.plan.validate(&s.info).unwrap();
+        let rows = s.rows();
+        assert!(rows[0].dimmed && !rows[0].is_default && rows[1].is_default);
+        assert_eq!(rows[0].replace.label, "Keep");
+        assert_eq!(rows[0].replace.tip, "Copy this track to the new file again.");
+        // A left-out track can't be the default.
+        s.set_default(RowRef::Source(1));
+        assert_eq!(s.plan.default_audio, DefaultAudio::New(0));
+
+        // Replace the second one with E-AC-3: the line under the table names both.
+        s.choose(2, 1);
+        s.toggle_replace(2);
+        assert_eq!(s.plan.new_tracks[1].target, Target::Eac3);
+        assert_eq!(
+            s.copied_line(),
+            "Video, subtitles, chapters and attachments are copied over unchanged. Tracks 1 and 2 are left out."
+        );
+        // Keep: track 2 is copied again, its new track stays.
+        s.toggle_replace(2);
+        assert_eq!(s.plan.left_out, [1]);
+        assert_eq!(s.plan.new_tracks.len(), 2);
+        assert!(s.copied_line().ends_with(" Track 1 is left out."));
+
+        // Replace on a track that already has the picked format adds nothing.
+        s.toggle_replace(2);
+        assert_eq!(s.plan.new_tracks.len(), 2);
+        // Removing the last new track of a replaced track keeps it again.
+        s.remove(1);
+        assert_eq!(s.plan.left_out, [1]);
+        // Removing the default new track, the replaced track's last one: the
+        // track is kept again and is the default again.
+        s.remove(0);
+        assert!(s.plan.left_out.is_empty());
+        assert_eq!(s.shown_default(), Some(RowRef::Source(1)));
+    }
+
+    #[test]
+    fn lossy_dts_shows_its_bitrate() {
+        let mut t = audio(1, SourceKind::Dts, "5.1(side)", 6, Some(24));
+        t.audio.as_mut().unwrap().bit_rate = Some(768_000);
+        assert_eq!(format_label(t.audio.as_ref().unwrap()), "48 kHz, 768 kbps");
+        let mut t = audio(1, SourceKind::DtsExpress, "stereo", 2, Some(24));
+        t.audio.as_mut().unwrap().bit_rate = Some(192_000);
+        assert_eq!(codec_label(t.audio.as_ref().unwrap()), "DTS Express 2.0");
+        assert_eq!(format_label(t.audio.as_ref().unwrap()), "48 kHz, 192 kbps");
+        let o = Setup::new(MediaInfo { tracks: vec![t], ..sicario() }).rows();
+        assert_eq!(o[0].formats[0].label, "E-AC-3 2.0 (Recommended)");
     }
 
     #[test]

@@ -336,6 +336,8 @@ jobs:
             "9-log" = @("--screen", "done", "--dialog", "log")
             "10-exists" = @("--screen", "setup", "--dialog", "exists")
             "11-no-mkv" = @("--drag", "`"$movies\notes.txt`"", "`"$movies\cover.jpg`"")
+            "12-add-or-replace" = @("--screen", "add-or-replace")
+            "13-replaced" = @("--screen", "replaced")
             "test-film" = @("--add-tracks", "`"$film`"")
           }
           $failed = @()
@@ -372,6 +374,11 @@ jobs:
           '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
           if (-not ($streams -match "^truehd")) { throw "No TrueHD track in the new file: $streams" }
           if (-not ($streams -match "^flac")) { throw "No FLAC track in the new file: $streams" }
+          # App 0.2: E-AC-3 and AC-3 copies of the DTS track pass the sound
+          # check, and Replace leaves the DTS track out.
+          if ($text -notmatch "E-AC-3 matches the source") { throw "The log doesn't show the E-AC-3 sound check:`n$text" }
+          if ($text -notmatch "AC-3 matches the source") { throw "The log doesn't show the AC-3 sound check:`n$text" }
+          if ($streams -match "^dts") { throw "The replaced DTS track is still in the new file: $streams" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -797,7 +804,7 @@ jobs:
           mkvmerge --version
           cargo test --release -p app-core -- --nocapture 2>&1 | tee app-engine.log
           { echo '## App engine (Linux)'; echo '```'; grep -E 'bit for bit|^test |Can.t encode|Encoding stopped|test result' app-engine.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          grep -q 'test result: ok. 11 passed' app-engine.log
+          grep -q 'test result: ok. 14 passed' app-engine.log
 
   app-engine-windows:
     name: App engine (Windows, the tools the app ships)
@@ -822,7 +829,7 @@ jobs:
           $env:DTS2TRUEHD_FFPROBE = "$PWD\out\tools\ffprobe.exe"
           $env:DTS2TRUEHD_MKVMERGE = "$PWD\out\tools\mkvmerge.exe"
           cargo test --release -p app-core -- --nocapture 2>&1 | Tee-Object app-engine.log
-          $ok = Select-String -Path app-engine.log -Pattern 'test result: ok. 11 passed' -Quiet
+          $ok = Select-String -Path app-engine.log -Pattern 'test result: ok. 14 passed' -Quiet
           "## App engine (Windows)`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
           Select-String -Path app-engine.log -Pattern 'bit for bit|^test |encode|Encoding stopped|test result' | ForEach-Object { $_.Line } | Out-File -Append $env:GITHUB_STEP_SUMMARY

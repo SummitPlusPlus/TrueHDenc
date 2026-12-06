@@ -8,12 +8,12 @@
 
 import { ListView, AboutSlint, Palette, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Icons, ToolbarButton, StartButton, StopButton, ToolbarSeparator, PlainButton, Bar } from "controls.slint";
+import { Icons, ToolbarButton, StartButton, StopButton, ToolbarSeparator, PlainButton, Bar, FormatItem } from "controls.slint";
 import { TracksPane, TrackRow } from "tracks.slint";
 import { SettingsWindow, CountdownWindow, LogWindow, LogLine, ExistsWindow } from "dialogs.slint";
 
 // Exported so the startup check can draw either theme, and the dialogs.
-export { Palette, TrackRow, SettingsWindow, CountdownWindow, LogWindow, LogLine, ExistsWindow }
+export { Palette, TrackRow, FormatItem, SettingsWindow, CountdownWindow, LogWindow, LogLine, ExistsWindow }
 
 export struct FileRow {
     name: string,
@@ -204,7 +204,9 @@ export component AppWindow inherits Window {
     callback select-all();
     callback row-pressed(int, bool, bool); // index, Ctrl, Shift
     callback show-about();
-    callback add-track(int, int); // source track, 0 = FLAC / 1 = TrueHD
+    callback choose-format(int, int); // source track, entry of its format list
+    callback add-track(int); // source track: a copy in the picked format
+    callback replace-track(int); // source track: Replace, or Keep
     callback remove-track(int);
     callback set-default(int); // row of the track table
     callback rename-track(int, string);
@@ -524,7 +526,9 @@ export component AppWindow inherits Window {
                         retry => { root.retry(); }
                         show-log => { root.show-log(); }
                         open-location => { root.open-location(); }
-                        add-track(source, target) => { root.add-track(source, target); }
+                        choose-format(source, i) => { root.choose-format(source, i); }
+                        add-track(source) => { root.add-track(source); }
+                        replace-track(source) => { root.replace-track(source); }
                         remove-track(i) => { root.remove-track(i); }
                         set-default(row) => { root.set-default(row); }
                         rename-track(i, name) => { root.rename-track(i, name); }
