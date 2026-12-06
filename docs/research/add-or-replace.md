@@ -70,8 +70,10 @@ present the command variations instead, so the user acts in one click
 tab, where each track row has a Codec drop-down.
 
 Nothing is added automatically when a file is added: the file stays "No changes"
-until the user clicks Add or Replace (as today). Pre-adding the recommended track
-would make batches faster; that is a separate decision for Chris.
+until the user clicks Add or Replace (as today). **Chris decided 2026-12-06: the
+recommended track is not added automatically.**
+
+**Mockup approved as written by Chris, 2026-12-06** (the version after PR #14).
 
 ### Default for new users
 
