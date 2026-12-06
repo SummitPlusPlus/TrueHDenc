@@ -107,7 +107,7 @@ impl SourceKind {
 
     /// Whether FFmpeg's DTS decoder needs `-flags bitexact` (fixed point,
     /// integer output) for this source.
-    pub(crate) fn is_dts(self) -> bool {
+    pub fn is_dts(self) -> bool {
         matches!(
             self,
             SourceKind::DtsHdMa
