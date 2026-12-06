@@ -1,6 +1,7 @@
 # Leaving the original track out of the new file
 
-2026-12-05. Plan only: nothing is built until Chris gives the GO.
+2026-12-05. Plan only: nothing is built until Chris gives the GO. Section 3 corrected
+the same day: Chris's chain plays no DTS at all (see `dolby-targets-per-dts-type.md`).
 
 **Why.** Chris converted "Planes 2" (two DTS 5.1 tracks, German and English) with
 app 0.1.x. The new file came out almost twice the size: the app keeps both DTS tracks
@@ -59,27 +60,19 @@ decoding and the TV passing multichannel PCM. TrueHD goes to the Arc as Dolby Tr
 7.1 / 5.1 untouched (Arc test 3). What does matter: add **one** new track per source
 track, not both (the real-movie test sheet asked for both only to test both).
 
-## 3. Lossy DTS core: warn, don't block
+(Update 2026-12-05: the app does get a suggested target per DTS kind, TrueHD for
+DTS-HD MA and DTS:X, E-AC-3 for lossy DTS; FLAC stays a choice everywhere and is never
+the suggested one. See `dolby-targets-per-dts-type.md`.)
 
-The same Sonos page lists DTS (the lossy DTS Digital Surround core) as supported on the
-Arc; DTS-HD MA and DTS:X are not (the Arc then plays only their lossy core). So:
+## 3. Lossy DTS core: superseded
 
-| Source | What the Arc plays from the original | What a new track gains |
-|---|---|---|
-| DTS-HD MA 7.1 / 5.1, DTS:X | the lossy 5.1 core | lossless, and 7.1 instead of 5.1 |
-| DTS-HD HRA 7.1 | the lossy 5.1 core | 7.1 instead of 5.1 (still lossy sound) |
-| DTS 5.1 (core only) | the same 5.1 | **nothing**, at 2.7 × the size |
-
-Proposal: keep Add FLAC / Add TrueHD enabled on a plain DTS track (someone may have a
-player that can't pass DTS), but say it in the buttons' existing tooltips (the ones that
-already explain disabled buttons), in the mockup's tone:
-
-> "This DTS track is lossy. A FLAC copy sounds the same and is about 3 times larger."
-> (TrueHD: "A TrueHD copy sounds the same …")
-
-No dialog, no new state. For Planes 2: if one of the two tracks is plain DTS 5.1 (the
-file list's Audio column says "DTS 5.1" rather than "DTS-HD MA 5.1"), the best result for
-that track is no new track at all.
+**Corrected 2026-12-05 (Chris).** An earlier version of this section said the Arc plays
+the plain DTS core, and proposed only a tooltip on Add FLAC / Add TrueHD for lossy DTS.
+That was wrong for Chris's chain: it plays **no DTS of any kind**, which is why the
+project exists. Every DTS track needs a Dolby copy; for lossy DTS the sensible one is
+Dolby Digital Plus (E-AC-3), not a lossless copy 2.7 times the original's size. The
+"Arc plays plain DTS" tooltip is dropped. The target for each kind of DTS, the new Add
+E-AC-3 button and its check are planned in `dolby-targets-per-dts-type.md`.
 
 ## 4. Leaving the original out: design
 
@@ -91,7 +84,7 @@ that track is no new track at all.
 - Clicked, the source row is dimmed like a locked row (same opacity), its Default radio
   is disabled, and the button reads **Keep**. Clicking Keep undoes it.
 - Tooltips: Remove: "Leave this track out of the new file. The new track is checked
-  against it bit for bit first." Keep: "Copy this track to the new file."
+  against it first." (Bit for bit for FLAC and TrueHD, by sound for E-AC-3.) Keep: "Copy this track to the new file."
 - The line under the table names it, in the same sentence style:
   "Video, subtitles, chapters and attachments are copied over unchanged. Track 1 is left
   out." (or "Tracks 1 and 2 are left out.")
@@ -114,7 +107,9 @@ when a new track is made from it") can come later; it's a separate decision.
 - **The source file is never changed.** The app always writes a new file; the original
   stays on disk with every track. The only risk is the user deleting the original after
   a bad conversion, so the new file must only exist if it's right.
-- **The bit-for-bit check is forced for a track whose original is left out**, even when
+- **The check is forced for a track whose original is left out** (bit for bit for a
+  FLAC or TrueHD copy; the sound check of `dolby-targets-per-dts-type.md` §3 for an
+  E-AC-3 copy), even when
   Settings' "Compare the new tracks with the source" is off. That setting then only
   governs tracks whose original is kept. Tooltip on Remove says the check happens.
   (Rejected alternative: disabling Remove while the check is off. It adds a state the
@@ -153,8 +148,9 @@ when a new track is made from it") can come later; it's a separate decision.
 
 ## 5. Effort
 
-One build thread, Opus 5.5 medium: editor and Slint changes, engine and tests, the
-lossy-DTS tooltips, screenshots of the setup screen with a left-out track in light and
+One build thread, Opus 5.5 medium, after the Dolby targets build
+(`dolby-targets-per-dts-type.md`): editor and Slint changes, engine and tests,
+screenshots of the setup screen with a left-out track in light and
 dark. About 60 to 90 minutes plus CI. Medium is enough; nothing here is codec work.
 
 **Faster/cheaper option (labeled as such):** only the Settings checkbox (all originals
