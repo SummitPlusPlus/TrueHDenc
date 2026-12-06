@@ -7,8 +7,10 @@
 //!
 //! Step B2 adds `--screen single|setup` (the mockup's sample files, see
 //! `demo.rs`) and `--add-tracks` (once the files are read, add every new
-//! track the first audio track offers), so CI can draw each screen of the
-//! mockup in both themes.
+//! track the audio tracks offer; since app 0.2 also Replace on the first
+//! track that recommends E-AC-3), so CI can draw each screen of the mockup
+//! in both themes. App 0.2 adds `--screen add-or-replace|replaced` (the
+//! "Add or Replace" mockup).
 //!
 //! Step B3 adds `--screen running|done` (screens 5 and 6) and `--dialog
 //! settings|countdown|log|exists` (frames 7 to 10): the dialog is opened as

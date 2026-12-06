@@ -279,14 +279,17 @@ export component ToolbarSeparator inherits Rectangle {
     }
 }
 
-// A small bordered button of the track table ("Add FLAC", "Add TrueHD") and
-// of the Destination row ("Browse…"). When it can't be used, the tooltip
+// A small bordered button of the track table ("Add", "Replace") and of the
+// Destination row ("Browse…"). When it can't be used, the tooltip
 // says why.
 export component SmallButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     in property <string> tip;
     in property <length> font-size: Theme.small;
+    in property <length> padding-x: 10px;
+    // The screen reader's name, when the text alone doesn't say enough.
+    in property <string> accessible-name;
     callback clicked;
 
     height: 26px;
@@ -295,14 +298,14 @@ export component SmallButton inherits Rectangle {
     border-color: root.enabled ? Theme.ctrl-border : Theme.line;
     background: !root.enabled ? transparent : touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.hover : Theme.ctrl;
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.text;
     accessible-description: root.tip;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: root.padding-x;
+        padding-right: root.padding-x;
         Text {
             text: root.text;
             font-size: root.font-size;
@@ -389,5 +392,141 @@ export component Radio inherits Rectangle {
         height: parent.height + 20px;
         enabled: root.enabled;
         clicked => { root.selected(); }
+    }
+}
+
+export struct FormatItem {
+    label: string,
+    tip: string,
+}
+
+// The format list of a source track (mockup "Add or Replace"): a drop-down
+// button with the picked format, and a list of every format the track can
+// give, each with a tooltip saying what it gives. Slint's ComboBox has no
+// tooltips on its entries, so the list is drawn here, as the mockup draws it.
+export component FormatCombo inherits Rectangle {
+    in property <[FormatItem]> items;
+    in property <int> selected;
+    in property <bool> enabled: true;
+    // Shown when the track offers nothing (Dolby tracks).
+    in property <string> off-tip;
+    in property <string> accessible-name;
+    callback picked(int);
+
+    width: 184px;
+    height: 26px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.enabled ? (focus.has-focus ? Theme.accent : Theme.ctrl-border) : Theme.line;
+    background: !root.enabled ? transparent : touch.pressed ? Theme.subtle-pressed : touch.has-hover ? Theme.hover : Theme.ctrl;
+    accessible-role: combobox;
+    accessible-label: root.accessible-name;
+    accessible-value: root.items[root.selected].label;
+    accessible-description: root.enabled ? root.items[root.selected].tip : root.off-tip;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: false;
+    accessible-action-default => { if root.enabled { popup.show(); } }
+    accessible-action-expand => { if root.enabled { popup.show(); } }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: root.items[root.selected].label;
+            font-size: Theme.small;
+            color: root.enabled ? Theme.text : Theme.disabled;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Path {
+            y: (parent.height - self.height) / 2;
+            width: 10px;
+            height: 10px;
+            horizontal-stretch: 0;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M2 3.5l3 3 3-3";
+            stroke: root.enabled ? Theme.text : Theme.disabled;
+            stroke-width: 1.2px;
+            fill: transparent;
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.UpArrow && root.selected > 0 {
+                root.picked(root.selected - 1);
+                return accept;
+            }
+            if event.text == Key.DownArrow && root.selected < root.items.length - 1 {
+                root.picked(root.selected + 1);
+                return accept;
+            }
+            if event.text == Key.Return || event.text == " " || (event.text == Key.DownArrow && event.modifiers.alt) {
+                popup.show();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            focus.focus();
+            popup.show();
+        }
+    }
+
+    Tooltip {
+        text: @markdown("\{root.enabled ? root.items[root.selected].tip : root.off-tip}");
+    }
+
+    popup := PopupWindow {
+        x: -4px;
+        y: root.height + 4px;
+        width: 196px;
+        Rectangle {
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: Theme.pop-line;
+            background: Theme.pop;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000024;
+            VerticalLayout {
+                padding: 4px;
+                for item[i] in root.items: Rectangle {
+                    height: 32px;
+                    border-radius: 4px;
+                    background: i == root.selected || item-touch.has-hover ? Theme.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: item.label;
+                    accessible-description: item.tip;
+                    accessible-action-default => { root.picked(i); }
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: item.label;
+                        font-size: Theme.small;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    item-touch := TouchArea {
+                        clicked => { root.picked(i); }
+                    }
+                    Tooltip {
+                        text: @markdown("\{item.tip}");
+                    }
+                }
+            }
+        }
     }
 }
