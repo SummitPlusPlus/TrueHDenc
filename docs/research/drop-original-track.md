@@ -61,7 +61,12 @@ no suggested target today (Add FLAC and Add TrueHD are equal buttons), and the
 numbers give no reason to steer people to FLAC: it saves 3 to 5 %, the Arc shows no
 format for it, its speaker order isn't checked yet, and it depends on the player
 decoding and the TV passing multichannel PCM. TrueHD goes to the Arc as Dolby TrueHD
-7.1 / 5.1 untouched (Arc test 3). What does matter: add **one** new track per source
+7.1 / 5.1 untouched (Arc test 3).
+
+**Decided by Chris (2026-12-06): TrueHD stays the main target, FLAC is not suggested.**
+His reasons: files with FLAC never show a format in the Sonos app, and the player
+decodes FLAC itself, so it can change the audio before it reaches the soundbar
+(TrueHD is bitstreamed untouched). What does matter: add **one** new track per source
 track, not both (the real-movie test sheet asked for both only to test both).
 
 (Update 2026-12-05: the app does get a suggested target per DTS kind, TrueHD for
