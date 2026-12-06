@@ -95,7 +95,9 @@ check kit for this (section 4).
 
 ## 2. Proposed target per DTS kind
 
-"Suggested" = the button the app highlights; the others stay available.
+"Suggested" = the recommended format, listed first and marked "(Recommended)" in the
+format list (2026-12-06, `add-or-replace.md`); the others stay available. AC-3 is
+offered for every lossy DTS source (2026-12-06, see §6), never recommended.
 
 | Source (ffprobe profile) | Suggested target | Also offered | Not offered | Why |
 |---|---|---|---|---|
@@ -141,7 +143,11 @@ E-AC-3 1024k. AC-3 stays ⏳ in `docs/CONVERSIONS.md` for players that lack DD+.
 
 ### Track editor
 
-- A third button, **Add E-AC-3**, next to Add FLAC and Add TrueHD. The Audio column
+**Superseded 2026-12-06 by `add-or-replace.md`:** one format list (recommended format
+first, marked "(Recommended)") plus Add and Replace buttons, instead of a third button
+and an accent-coloured suggested button. The tooltips below moved there.
+
+- (old) A third button, **Add E-AC-3**, next to Add FLAC and Add TrueHD. The Audio column
   already says "E-AC-3" and "AC-3", so the button uses the same name. New track title:
   "E-AC-3 5.1" (as "TrueHD 7.1" today).
 - The suggested button uses the accent style (Slint's primary button, as Start in
@@ -228,3 +234,62 @@ hours plus CI** (the FFmpeg rebuild on Windows adds CI time). Build it before
 check = stored-stream hash plus layout and length (no sound comparison). About 60 to
 90 minutes, but DTS-ES, 96/24 and HRA 5.1 still only get the oversized lossless copy,
 and a wrong-channel or shifted E-AC-3 track would not be caught.
+
+## 6. Every DTS and PCM variant, and its best Dolby target (2026-12-06)
+
+Chris asked for the full list (2026-12-06). Targets compared: AC-3, E-AC-3, TrueHD
+(FLAC is offered where it can hold the audio, never recommended). Limits that decide
+it, from the code at our pins and the standards:
+
+- **TrueHD** (`thdenc`, `encoder/thdenc/src/format.rs`): 16 to 24-bit integer;
+  44.1, 48, 88.2, 96, 176.4, 192 kHz; up to 8 channels at ≤ 96 kHz, up to 6 above
+  (the Blu-ray limit). Lossless.
+- **E-AC-3** (FFmpeg `eac3`): mono to 5.1, 32 / 44.1 / 48 kHz, ≤ 1024 kbit/s, lossy.
+- **AC-3** (FFmpeg `ac3`): mono to 5.1, 32 / 44.1 / 48 kHz, ≤ 640 kbit/s, lossy. Same
+  coding tools as FFmpeg's E-AC-3 (§1), so at the same bitrate the same quality; it is
+  only worth having for receivers without DD+ (e.g. over S/PDIF). Measured on the DTS
+  clip: AC-3 640k worst second 26.8 dB against 35.7 dB for E-AC-3 1024k (§1).
+
+### DTS (ffprobe `codec_name` dts; kind from `profile`)
+
+| Variant | What it is | Recommended | Also offered | Reason |
+|---|---|---|---|---|
+| DTS 5.1 core, full rate (1509 / 1536 kbps) | lossy, 48 kHz | **E-AC-3 5.1, 1024k** | AC-3 5.1 640k, TrueHD 5.1, FLAC | Smaller than the original at the best DD+ quality FFmpeg makes. |
+| DTS 5.1 core, half rate (754 / 768 kbps, DVDs) | lossy | **E-AC-3 5.1, 768k** | AC-3 640k, TrueHD, FLAC | Bitrate rule of §2: not above the source's. |
+| DTS-ES Matrix 6.1 | 5.1 with back centre matrixed in; reads as `DTS` | **E-AC-3 5.1** | as DTS 5.1 | Same stream as DTS 5.1, so the same target. |
+| DTS-ES Discrete 6.1 (`DTS-ES`) | lossy, XCh extension | **E-AC-3 5.1** (the disc's own 5.1 downmix) | AC-3 5.1, TrueHD 6.1, FLAC 6.1 | §2. |
+| DTS 96/24 (`DTS 96/24`) | lossy, 48 kHz core + 96 kHz extension | **E-AC-3 5.1 at 48 kHz** (core) | AC-3 5.1, TrueHD 5.1 at 96 kHz, FLAC | §2. |
+| DTS Express (`DTS Express`) | lossy, low rate, usually 2.0, 48 kHz | **E-AC-3, same layout, 640k** | AC-3 448k, TrueHD, FLAC | Secondary track; 640k is far above transparent for 2.0. |
+| DTS-HD HRA 5.1 | lossy | **E-AC-3 5.1, 1024k** | AC-3, TrueHD, FLAC | Lossy 5.1: TrueHD only adds size. |
+| DTS-HD HRA 6.1 / 7.1 | lossy | **TrueHD, same layout** | E-AC-3 5.1 (downmix), AC-3 5.1, FLAC | Only TrueHD keeps 6.1 / 7.1 (no 7.1 DD+ from FFmpeg). |
+| DTS-HD MA, any layout ≤ 7.1, 48 or 96 kHz, 16 or 24-bit | lossless | **TrueHD, same layout, rate and depth** | FLAC | Lossless stays lossless; Chris: required. E-AC-3 / AC-3 not offered. |
+| DTS-HD MA 5.1 / 2.0 at 192 kHz | lossless | **TrueHD at 192 kHz** | FLAC | TrueHD carries ≤ 6 channels at 192 kHz. |
+| DTS:X (`DTS-HD MA + DTS:X`, `… IMAX`) | 7.1 bed lossless + objects | **TrueHD 7.1** (the bed) | FLAC | Objects can't be decoded by any open decoder. |
+| DTS (any) at 44.1 kHz (DTS-CD rips) | lossy | **TrueHD, same layout** | E-AC-3, AC-3, FLAC | DD+ at 44.1 kHz is legal but rarely seen on players and soundbars; TrueHD at 44.1 is a Blu-ray rate. Rare; not checked on the Arc. |
+| DTS layouts with wides / heights (7.1 wide) | | **FLAC** (only choice) | | TrueHD can't carry the layout (today's message). |
+
+### PCM (ffprobe `pcm_*`; in Matroska `A_PCM/INT/LIT`, `A_PCM/INT/BIG`, `A_PCM/FLOAT/IEEE`)
+
+Blu-ray LPCM is 16, 20 or 24-bit at 48, 96 or 192 kHz, up to 8 channels at 96 kHz
+and 6 at 192 kHz; mkvmerge stores it as integer PCM (20-bit inside 24).
+
+| Variant | Recommended | Also offered | Reason / note |
+|---|---|---|---|
+| 16, 20 or 24-bit, 44.1 to 96 kHz, mono to 7.1 | **TrueHD, same layout, rate and depth** | FLAC | Bit for bit and bitstreamed, so the player can't alter it (Chris 2026-12-06); about 0.6 × the PCM's size. Works today (`CONVERSIONS.md`). |
+| 176.4 / 192 kHz, ≤ 6 channels | **TrueHD** at that rate | FLAC | As above. |
+| 176.4 / 192 kHz, 7 or 8 channels | none (FLAC only) | FLAC | TrueHD's limit; Blu-ray doesn't allow it either, so only made-up files have it. |
+| 8-bit (`pcm_u8`) | **TrueHD 16-bit** | FLAC | Padded to 16 bits, still exact. Rare. |
+| 32-bit integer (`pcm_s32le` with 32 real bits) | **TrueHD 24-bit** | | Not lossless: rounded to 24 bits (−144 dB); the check compares with the rounded samples bit for bit. Today Add TrueHD is greyed out for it. Rare. |
+| 32 / 64-bit float (`pcm_f32le`, `pcm_f64le`) | **TrueHD 24-bit** | | As 32-bit integer; samples above full scale are clipped and the log says how many. Rare (some re-encodes). |
+| 32 kHz or lower | **E-AC-3**, same layout (≤ 5.1) | AC-3, FLAC | TrueHD doesn't carry 32 kHz. Rare. |
+
+E-AC-3 and AC-3 are never offered for PCM at 44.1 kHz or more: they would only lose
+quality. The two "Rare" lossy rows (32-bit and float to 24-bit) are new engine work;
+if Chris prefers, they stay greyed out as today.
+
+### Not verified yet (needs the Arc check of §4)
+
+- DD+ made by FFmpeg at 640 / 768 / 1024 kbps on Chris's chain.
+- TrueHD at 96 kHz on the Arc Ultra: Sonos publishes no sample-rate limit for HDMI;
+  every TrueHD we played so far was 48 kHz. The Arc check should add one 96 kHz clip.
+- AC-3 from FFmpeg (expected to play: the Arc plays the disc AC-3 tracks).

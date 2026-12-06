@@ -50,7 +50,7 @@ Last updated: 2026-12-03 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC
 
 Encoding a lossy source (DTS, DD+, AC-3) into another lossy format (DD+, DD+ Atmos, AC-3) stacks two lossy generations. The DD+ (E-AC-3) column is the exception that is recommended: Chris's chain plays no DTS, and for lossy DTS a DD+ copy at 1024 kbit/s is smaller than the original, where a lossless copy is 2.7 times larger (plan 2026-12-05, `docs/research/dolby-targets-per-dts-type.md`). The other lossy cells are ⏳ because they are wanted, not because they are recommended.
 
-"Suggested" in the DD+ column: the button the app will highlight for that source (planned). For DTS-HD MA, DTS:X and HRA 7.1 the suggested target is TrueHD.
+"Suggested" in the DD+ column: the format the app will list first and mark "(Recommended)" for that source (planned, `docs/research/add-or-replace.md`). For DTS-HD MA, DTS:X and HRA 6.1 / 7.1 the suggested target is TrueHD; for PCM it is TrueHD. AC-3 (⏳) is planned as an extra choice for every lossy DTS source, never suggested. The full list of DTS and PCM variants (DTS-ES Matrix, half-rate cores, 44.1 kHz DTS, PCM at 8, 32-bit or float, 176.4 / 192 kHz, 32 kHz) and the target for each is in `docs/research/dolby-targets-per-dts-type.md` §6. No mark changes with this plan: nothing new is built.
 
 ## How each mark was checked
 
