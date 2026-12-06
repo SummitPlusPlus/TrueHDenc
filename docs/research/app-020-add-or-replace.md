@@ -167,7 +167,18 @@ decoded sample is on a 24-bit step and within half a step of the source.
 ## 8. Arc check kit
 
 `/mnt/project-files/app-020-arc-check/` (not in git: excerpts of Chris's
-discs): E-AC-3 5.1 at 640, 768 and 1024 kbit/s made by the app's engine from
-the DTS 5.1 clip, E-AC-3 5.1 from the HRA 7.1 clip's own downmix, and TrueHD
-5.1 at 96 kHz, with `RESULT-SHEET.md`. Until Chris has played it, the DD+
-cells of `docs/CONVERSIONS.md` are checked in FFmpeg only.
+discs), built by `scripts/make-arc-check-020.py` with the app's engine
+(`dts2truehd-cli`), played with Arc test 3's runner: Dolby's TrueHD 7.1 as
+the control, an E-AC-3 5.1 speaker test, E-AC-3 5.1 at 640, 768 and
+1024 kbit/s and AC-3 5.1 at 640 kbit/s from the DTS 5.1 excerpt, and TrueHD
+7.1 at 96 kHz (the DTS-HD MA excerpt resampled), with `RESULT-SHEET.md`.
+Engine check results: E-AC-3 worst second 26.3 dB (640k), 31.9 dB (768k),
+40.2 dB (1024k); AC-3 28.8 dB; delay 0 on all; TrueHD bit for bit.
+
+The HRA 7.1 excerpt through the DTS decoder's own 5.1 downmix gives an
+E-AC-3 stream byte for byte equal to the DTS 5.1 excerpt's: that excerpt is
+the same disc's core, and the decoder's 5.1 downmix of HRA 7.1 is exactly
+the core. That also confirms the downmix path on a real disc.
+
+Until Chris has played the kit, the DD+ cells of `docs/CONVERSIONS.md` are
+checked in FFmpeg only.
