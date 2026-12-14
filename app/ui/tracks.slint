@@ -5,6 +5,8 @@
 // Browse… at the bottom. Step B2 of docs/APP-PLAN.md. App 0.2: each source
 // track's format list, Add and Replace/Keep, as the approved "Add or Replace"
 // mockup (https://claude.ai/artifact/1Ad459qYZgXegppCuvmxHr) draws them.
+// App 0.3: Remove/Keep on each source track, the same borderless button new
+// tracks have (docs/research/remove-track.md).
 
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -21,8 +23,10 @@ export struct TrackRow {
     language: string,
     name: string,
     is-default: bool,
-    // A source track left out of the new file (Replace).
+    // A source track left out of the new file (Replace or Remove).
     dimmed: bool,
+    // Left out with nothing in its place (Remove): its format list is off.
+    removed: bool,
     // Source rows: the format list, the recommended entry first.
     formats: [FormatItem],
     selected: int,
@@ -34,10 +38,15 @@ export struct TrackRow {
     replace-label: string,
     replace-enabled: bool,
     replace-tip: string,
+    // "Remove", or "Keep" on a removed track.
+    remove-label: string,
+    remove-enabled: bool,
+    remove-tip: string,
 }
 
 // Widths of the track table's columns, from the mockup's grid:
-// 76px 40px 170px 130px 100px minmax(0, 1fr) 354px.
+// 76px 40px 170px 130px 100px minmax(0, 1fr) 354px; app 0.3 adds 76px to
+// the buttons for Remove.
 component TrackColumns {
     in property <length> total;
     out property <length> default: 76px;
@@ -45,8 +54,8 @@ component TrackColumns {
     out property <length> codec: 170px;
     out property <length> format: 130px;
     out property <length> language: 100px;
-    out property <length> buttons: 354px;
-    out property <length> name: max(0px, root.total - 870px);
+    out property <length> buttons: 430px;
+    out property <length> name: max(0px, root.total - 946px);
 }
 
 component HeaderCell inherits Rectangle {
@@ -113,6 +122,7 @@ export component TracksPane inherits Rectangle {
     callback add-track(int /* source id */);
     callback replace-track(int /* source id */);
     callback remove-track(int /* new-track index */);
+    callback remove-source(int /* source id */);
     callback set-default(int /* row */);
     callback rename-track(int /* new-track index */, string);
     callback destination-edited(string);
@@ -344,7 +354,7 @@ export component TracksPane inherits Rectangle {
                                 y: 5px;
                                 items: row.formats.length > 0 ? row.formats : [{ label: "", tip: "" }];
                                 selected: row.selected;
-                                enabled: row.formats.length > 0 && !root.locked;
+                                enabled: row.formats.length > 0 && !row.removed && !root.locked;
                                 off-tip: row.off-tip;
                                 accessible-name: "Format of the new track made from track " + row.number;
                                 picked(i) => { root.choose-format(row.key, i); }
@@ -368,8 +378,18 @@ export component TracksPane inherits Rectangle {
                                 accessible-name: row.replace-label + " track " + row.number;
                                 clicked => { root.replace-track(row.key); }
                             }
+                            if !row.is-new: TextButton {
+                                y: 5px;
+                                width: 70px;
+                                text: row.remove-label;
+                                tip: row.remove-tip;
+                                accessible-name: row.remove-label + " track " + row.number;
+                                enabled: row.remove-enabled && !root.locked;
+                                clicked => { root.remove-source(row.key); }
+                            }
                             if row.is-new: TextButton {
                                 y: 5px;
+                                width: 70px;
                                 text: "Remove";
                                 accessible-name: "Remove the new " + row.codec + " track";
                                 enabled: !root.locked;

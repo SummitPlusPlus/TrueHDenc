@@ -207,7 +207,8 @@ export component AppWindow inherits Window {
     callback choose-format(int, int); // source track, entry of its format list
     callback add-track(int); // source track: a copy in the picked format
     callback replace-track(int); // source track: Replace, or Keep
-    callback remove-track(int);
+    callback remove-track(int); // new track
+    callback remove-source(int); // source track: Remove, or Keep
     callback set-default(int); // row of the track table
     callback rename-track(int, string);
     callback destination-edited(string);
@@ -530,6 +531,7 @@ export component AppWindow inherits Window {
                         add-track(source) => { root.add-track(source); }
                         replace-track(source) => { root.replace-track(source); }
                         remove-track(i) => { root.remove-track(i); }
+                        remove-source(source) => { root.remove-source(source); }
                         set-default(row) => { root.set-default(row); }
                         rename-track(i, name) => { root.rename-track(i, name); }
                         destination-edited(text) => { root.destination-edited(text); }

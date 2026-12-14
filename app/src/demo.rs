@@ -32,6 +32,9 @@ pub enum Screen {
     AddOrReplace,
     /// The same files with Planes 2 selected.
     Replaced,
+    /// App 0.3: the same files, the commentaries of Sicario and Blade
+    /// Runner 2049 removed, Sicario selected.
+    Removed,
 }
 
 impl Screen {
@@ -43,6 +46,7 @@ impl Screen {
             "done" => Some(Screen::Done),
             "add-or-replace" => Some(Screen::AddOrReplace),
             "replaced" => Some(Screen::Replaced),
+            "removed" => Some(Screen::Removed),
             _ => None,
         }
     }
@@ -99,8 +103,8 @@ const DONE: [&str; 12] =
 
 /// Fills the list as the mockup's screen shows it.
 pub fn fill(list: &mut FileList, screen: Screen) -> QueueDemo {
-    if matches!(screen, Screen::AddOrReplace | Screen::Replaced) {
-        fill_add_or_replace(list, if screen == Screen::Replaced { 1 } else { 0 });
+    if matches!(screen, Screen::AddOrReplace | Screen::Replaced | Screen::Removed) {
+        fill_add_or_replace(list, if screen == Screen::Replaced { 1 } else { 0 }, screen == Screen::Removed);
         return QueueDemo::Idle;
     }
     let files = match screen {
@@ -147,7 +151,7 @@ pub fn fill(list: &mut FileList, screen: Screen) -> QueueDemo {
                     stage: "Encoding FLAC 7.1…".into(),
                 }),
                 "queued" => Run::Queued,
-                "skipped" => Run::Skipped("No new tracks".into()),
+                "skipped" => Run::Skipped("No changes".into()),
                 "mismatch" => Run::Failed(Problem::of(
                     &Error::Check("FLAC track came out as 5.1 instead of 7.1".into()),
                     String::new(),
@@ -339,7 +343,7 @@ const ADD_OR_REPLACE: &[(&str, f64, f64, usize, &[Audio])] = &[
     ("Arrival (2016)", 6972.0, 49.2, 1, &[a(TrueHdAtmos, "7.1", 48_000, Some(24), None, "eng", "TrueHD Atmos 7.1")]),
 ];
 
-fn fill_add_or_replace(list: &mut FileList, selected: usize) {
+fn fill_add_or_replace(list: &mut FileList, selected: usize, remove_commentary: bool) {
     for (i, &(name, duration, gb, attachments, audio)) in ADD_OR_REPLACE.iter().enumerate() {
         let path = PathBuf::from(format!(r"D:\Movies\{name}\{name}.mkv"));
         let plain = |id: u32, kind: TrackKind| Track {
@@ -407,6 +411,12 @@ fn fill_add_or_replace(list: &mut FileList, selected: usize) {
         if name.starts_with("Planes 2") {
             setup.toggle_replace(1);
             setup.toggle_replace(2);
+        }
+        if remove_commentary {
+            let commentary = setup.info.audio_tracks().find(|t| t.name.as_deref() == Some("Commentary")).map(|t| t.id);
+            if let Some(id) = commentary {
+                setup.toggle_remove(id);
+            }
         }
         let mut entry = Entry::new(path, (gb * f64::from(1u32 << 30)) as u64);
         entry.probe = Probe::Ready(Box::new(setup));

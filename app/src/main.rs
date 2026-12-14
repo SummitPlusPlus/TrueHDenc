@@ -506,6 +506,10 @@ fn track_row_of(t: &editor::TrackView) -> TrackRow {
         replace_label: t.replace.label.as_str().into(),
         replace_enabled: t.replace.enabled,
         replace_tip: t.replace.tip.as_str().into(),
+        removed: t.removed,
+        remove_label: t.remove.label.as_str().into(),
+        remove_enabled: t.remove.enabled,
+        remove_tip: t.remove.tip.as_str().into(),
     }
 }
 
@@ -608,6 +612,12 @@ fn wire_editor(app: &AppWindow, state: &Rc<RefCell<State>>) {
     app.on_replace_track(move |source| {
         let Some(app) = weak.upgrade() else { return };
         edit_current(&app, &st, true, |s| s.toggle_replace(source.max(0) as u32));
+    });
+
+    let (weak, st) = (app.as_weak(), state.clone());
+    app.on_remove_source(move |source| {
+        let Some(app) = weak.upgrade() else { return };
+        edit_current(&app, &st, true, |s| s.toggle_remove(source.max(0) as u32));
     });
 
     let (weak, st) = (app.as_weak(), state.clone());
@@ -1093,8 +1103,8 @@ fn next_job(app: &AppWindow, state: &Rc<RefCell<State>>) {
         let id = s.queue.jobs;
         let data_dir = s.data_dir.clone();
         let entry = s.list.get_mut(i).expect("in range");
-        let Some(setup) = entry.setup().filter(|s| !s.plan.new_tracks.is_empty()) else {
-            entry.run = Run::Skipped("No new tracks".into());
+        let Some(setup) = entry.setup().filter(|s| s.plan.has_changes()) else {
+            entry.run = Run::Skipped("No changes".into());
             continue;
         };
         let (info, plan) = (setup.info.clone(), setup.plan.clone());
@@ -1548,6 +1558,15 @@ mod ui_tests {
         assert!(plan(&state, 0).left_out.is_empty());
         assert!(!app.get_tracks().row_data(2).unwrap().dimmed);
         click(&app, "Remove the new TrueHD 6.1 track", 0);
+
+        // Remove track 3, the commentary: nothing is added, its row dims and
+        // the button reads Keep; Keep brings it back.
+        click(&app, "Remove track 3", 0);
+        assert_eq!(plan(&state, 0).left_out, [3]);
+        assert!(app.get_tracks().row_data(3).unwrap().dimmed && app.get_tracks().row_data(3).unwrap().removed);
+        assert!(app.get_copied().ends_with(" Track 3 is left out."), "{}", app.get_copied());
+        click(&app, "Keep track 3", 0);
+        assert!(plan(&state, 0).left_out.is_empty());
 
         // Another file shows its own tracks and destination; back again keeps the edits.
         press_row(&app, 6, false);
