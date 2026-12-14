@@ -1,6 +1,6 @@
 //! One file's setup, as the Audio tracks pane shows it (step B2 of
 //! `docs/APP-PLAN.md`): what each column of the file list and the track table
-//! says, and what the format list, Add, Replace/Keep, Remove, Default,
+//! says, and what the format list, Add, Replace/Keep, Remove/Keep, Default,
 //! Track name and Destination do to the file's [`Plan`]. No Slint here, so
 //! all of it is tested without a window; `main.rs` copies the results into
 //! the UI.
@@ -51,7 +51,7 @@ pub enum RowRef {
     New(usize),
 }
 
-/// Add or Replace/Keep on a source row.
+/// Add, Replace/Keep or Remove/Keep on a source row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowButton {
     pub label: String,
@@ -66,6 +66,9 @@ pub struct FormatItem {
     pub label: String,
     pub tip: String,
 }
+
+/// The tooltip of a removed track's format list, Add and Replace.
+const REMOVED_TIP: &str = "This track is removed. Click Keep to copy it to the new file again.";
 
 /// The suffix of the recommended entry, as Windows 11 Settings writes it.
 pub const RECOMMENDED: &str = " (Recommended)";
@@ -83,9 +86,11 @@ pub struct TrackView {
     pub language: String,
     pub name: String,
     pub is_default: bool,
-    /// A source track left out of the new file (Replace): drawn dimmed, its
-    /// Default button off.
+    /// A source track left out of the new file (Replace or Remove): drawn
+    /// dimmed, its Default button off.
     pub dimmed: bool,
+    /// Left out with nothing in its place (Remove): its format list is off.
+    pub removed: bool,
     /// Source rows: the format list, the recommended entry first; empty
     /// when the track offers nothing.
     pub formats: Vec<FormatItem>,
@@ -96,6 +101,8 @@ pub struct TrackView {
     pub off_tip: String,
     pub add: RowButton,
     pub replace: RowButton,
+    /// "Remove", or "Keep" on a removed track (app 0.3).
+    pub remove: RowButton,
 }
 
 /// The columns of a file's row in the file list.
@@ -148,6 +155,9 @@ impl Setup {
 
     /// Add: a copy of track `source` in the format picked in its list.
     pub fn add_chosen(&mut self, source: u32) -> bool {
+        if self.is_removed(source) {
+            return false;
+        }
         match self.chosen(source) {
             Some(target) => self.add(source, target),
             None => false,
@@ -173,6 +183,9 @@ impl Setup {
     /// the new file; if it was the default track, its first new track takes
     /// that place. Keep copies the track to the new file again.
     pub fn toggle_replace(&mut self, source: u32) {
+        if self.is_removed(source) {
+            return;
+        }
         if self.is_left_out(source) {
             self.plan.left_out.retain(|&id| id != source);
             return;
@@ -187,6 +200,66 @@ impl Setup {
         if was_default {
             self.plan.default_audio = self.first_new(source).map_or(DefaultAudio::Unchanged, DefaultAudio::New);
         }
+    }
+
+    /// A track left out with nothing in its place (Remove).
+    pub fn is_removed(&self, source: u32) -> bool {
+        self.is_left_out(source) && !self.has_new(source)
+    }
+
+    /// Audio tracks the new file will have: the kept source tracks and the
+    /// new ones.
+    fn audio_out(&self) -> usize {
+        self.info.audio_tracks().filter(|t| !self.is_left_out(t.id)).count() + self.plan.new_tracks.len()
+    }
+
+    /// Why track `source` can't be removed, if it can't: it has new tracks
+    /// (Replace does that), or it's the only audio track left.
+    fn remove_blocked(&self, source: u32) -> Option<&'static str> {
+        if self.has_new(source) {
+            Some("This track has new tracks. Use Replace to put a new track in its place.")
+        } else if self.audio_out() <= 1 {
+            Some("The new file needs at least one audio track.")
+        } else {
+            None
+        }
+    }
+
+    /// Remove, or Keep on a removed track. Remove leaves the track out of
+    /// the new file with nothing in its place (a commentary, say); if it was
+    /// the default track, the first audio track that stays takes that place.
+    /// Keep copies the track to the new file again.
+    pub fn toggle_remove(&mut self, source: u32) {
+        if self.is_removed(source) {
+            self.plan.left_out.retain(|&id| id != source);
+            return;
+        }
+        if self.info.track(source).and_then(|t| t.audio.as_ref()).is_none()
+            || self.is_left_out(source)
+            || self.remove_blocked(source).is_some()
+        {
+            return;
+        }
+        let was_default = self.shown_default() == Some(RowRef::Source(source));
+        self.plan.left_out.push(source);
+        if was_default {
+            self.plan.default_audio = match self.first_out() {
+                Some(RowRef::Source(id)) => DefaultAudio::Source(id),
+                Some(RowRef::New(i)) => DefaultAudio::New(i),
+                None => DefaultAudio::Unchanged,
+            };
+        }
+    }
+
+    /// The first audio track of the new file, in table order.
+    fn first_out(&self) -> Option<RowRef> {
+        self.info.audio_tracks().find_map(|t| {
+            if !self.is_left_out(t.id) {
+                Some(RowRef::Source(t.id))
+            } else {
+                self.first_new(t.id).map(RowRef::New)
+            }
+        })
     }
 
     fn first_new(&self, source: u32) -> Option<usize> {
@@ -276,7 +349,12 @@ impl Setup {
             let selected =
                 offer.as_ref().zip(chosen).and_then(|(o, t)| o.formats.iter().position(|f| f.target == t)).unwrap_or(0);
             let left_out = self.is_left_out(track.id);
+            let removed = self.is_removed(track.id);
             let (add, replace) = match &picked {
+                _ if removed => (
+                    RowButton { label: "Add".into(), enabled: false, tip: REMOVED_TIP.into() },
+                    RowButton { label: "Replace".into(), enabled: false, tip: REMOVED_TIP.into() },
+                ),
                 Some(f) => {
                     let label = f.label();
                     let taken = self.plan.new_tracks.iter().any(|t| t.source == track.id && t.target == f.target);
@@ -311,6 +389,18 @@ impl Setup {
                     RowButton { label: "Replace".into(), ..RowButton::default() },
                 ),
             };
+            let remove = if removed {
+                RowButton { label: "Keep".into(), enabled: true, tip: "Copy this track to the new file again.".into() }
+            } else {
+                match self.remove_blocked(track.id) {
+                    Some(why) => RowButton { label: "Remove".into(), enabled: false, tip: why.into() },
+                    None => RowButton {
+                        label: "Remove".into(),
+                        enabled: true,
+                        tip: "Leave this track out of the new file.".into(),
+                    },
+                }
+            };
             rows.push(TrackView {
                 row: RowRef::Source(track.id),
                 source: track.id,
@@ -321,11 +411,13 @@ impl Setup {
                 name: track.name.clone().unwrap_or_default(),
                 is_default: default == Some(RowRef::Source(track.id)),
                 dimmed: left_out,
+                removed,
                 formats,
                 selected,
                 off_tip: offer.as_ref().and_then(|o| o.reason()).map(ToString::to_string).unwrap_or_default(),
                 add,
                 replace,
+                remove,
             });
             for (i, new) in self.plan.new_tracks.iter().enumerate().filter(|(_, t)| t.source == track.id) {
                 let f = offer.as_ref().and_then(|o| o.get(new.target).ok());
@@ -339,11 +431,13 @@ impl Setup {
                     name: new.name.clone(),
                     is_default: default == Some(RowRef::New(i)),
                     dimmed: false,
+                    removed: false,
                     formats: Vec::new(),
                     selected: 0,
                     off_tip: String::new(),
                     add: RowButton::default(),
                     replace: RowButton::default(),
+                    remove: RowButton::default(),
                 });
             }
         }
@@ -368,8 +462,23 @@ impl Setup {
         [copied_line(&self.info), left].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
     }
 
-    /// "FLAC 7.1, TrueHD 7.1" for the file list's New tracks column.
+    /// "FLAC 7.1, TrueHD 7.1" for the file list's New tracks column; when
+    /// only tracks are removed, "Track 3 removed".
     pub fn new_tracks_label(&self) -> String {
+        if self.plan.new_tracks.is_empty() {
+            let numbers: Vec<String> = self
+                .info
+                .audio_tracks()
+                .enumerate()
+                .filter(|(_, t)| self.is_removed(t.id))
+                .map(|(n, _)| (n + 1).to_string())
+                .collect();
+            return match numbers.split_last() {
+                None => String::new(),
+                Some((one, [])) => format!("Track {one} removed"),
+                Some((last, rest)) => format!("Tracks {} and {last} removed", rest.join(", ")),
+            };
+        }
         self.plan
             .new_tracks
             .iter()
@@ -390,7 +499,7 @@ pub fn file_columns(probe: &Probe) -> FileColumns {
             ..FileColumns::default()
         },
         Probe::Ready(s) => {
-            let ready = !s.plan.new_tracks.is_empty();
+            let ready = s.plan.has_changes();
             FileColumns {
                 duration: s.info.duration.map(app_core::clock).unwrap_or_default(),
                 audio: audio_summary(&s.info),
@@ -712,6 +821,82 @@ pub(crate) mod tests {
         s.remove(0);
         assert!(s.plan.left_out.is_empty());
         assert_eq!(s.shown_default(), Some(RowRef::Source(1)));
+    }
+
+    #[test]
+    fn remove_leaves_a_track_out_with_nothing_added() {
+        let mut s = Setup::new(sicario());
+        let rows = s.rows();
+        assert_eq!(
+            rows[2].remove,
+            RowButton { label: "Remove".into(), enabled: true, tip: "Leave this track out of the new file.".into() }
+        );
+        // The commentary (AC-3, which offers no format) can be removed.
+        s.toggle_remove(3);
+        assert_eq!(s.plan.left_out, [3]);
+        assert!(s.plan.new_tracks.is_empty());
+        s.plan.validate(&s.info).unwrap();
+        let rows = s.rows();
+        assert!(rows[2].dimmed && rows[2].removed);
+        assert_eq!(rows[2].remove.label, "Keep");
+        assert!(!rows[2].add.enabled && !rows[2].replace.enabled);
+        assert_eq!(
+            s.copied_line(),
+            "Video, subtitles, chapters and attachments are copied over unchanged. Track 3 is left out."
+        );
+        let c = file_columns(&Probe::Ready(Box::new(s.clone())));
+        assert_eq!((c.new_tracks.as_str(), c.status.as_str()), ("Track 3 removed", "Ready"));
+        // A removed track gets nothing added: Add and Replace do nothing.
+        s.toggle_remove(2);
+        assert!(!s.add_chosen(2));
+        s.toggle_replace(2);
+        assert_eq!(s.plan.left_out, [3, 2]);
+        assert!(s.plan.new_tracks.is_empty());
+        s.toggle_remove(2);
+
+        // The default track: the first track that stays takes its place.
+        s.toggle_remove(1);
+        assert_eq!(s.plan.left_out, [3, 1]);
+        assert_eq!(s.plan.default_audio, DefaultAudio::Source(2));
+        assert_eq!(s.shown_default(), Some(RowRef::Source(2)));
+        s.plan.validate(&s.info).unwrap();
+        let c = file_columns(&Probe::Ready(Box::new(s.clone())));
+        assert_eq!(c.new_tracks, "Tracks 1 and 3 removed");
+        // The last audio track can't go.
+        let rows = s.rows();
+        assert_eq!(
+            rows[1].remove,
+            RowButton {
+                label: "Remove".into(),
+                enabled: false,
+                tip: "The new file needs at least one audio track.".into()
+            }
+        );
+        s.toggle_remove(2);
+        assert_eq!(s.plan.left_out, [3, 1]);
+
+        // Keep brings a track back; the default stays where it is.
+        s.toggle_remove(1);
+        assert_eq!(s.plan.left_out, [3]);
+        assert_eq!(s.shown_default(), Some(RowRef::Source(2)));
+        s.toggle_remove(3);
+        assert!(s.plan.left_out.is_empty() && !s.plan.has_changes());
+
+        // A track with new tracks isn't removed: Replace does that.
+        s.add(2, Target::TrueHd);
+        let rows = s.rows();
+        assert!(!rows[1].remove.enabled);
+        assert_eq!(rows[1].remove.tip, "This track has new tracks. Use Replace to put a new track in its place.");
+        s.toggle_remove(2);
+        assert!(s.plan.left_out.is_empty());
+        // Replace and Remove side by side; the default stays on track 2.
+        s.toggle_replace(1);
+        s.toggle_remove(3);
+        assert_eq!(s.plan.left_out, [1, 3]);
+        assert_eq!(s.plan.default_audio, DefaultAudio::Source(2));
+        s.plan.validate(&s.info).unwrap();
+        // New tracks are named in the file list, not the removed ones.
+        assert_eq!(s.new_tracks_label(), "TrueHD 6.1, TrueHD 7.1");
     }
 
     #[test]

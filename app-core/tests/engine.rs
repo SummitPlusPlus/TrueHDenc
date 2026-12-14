@@ -758,26 +758,7 @@ fn pcm_32_bit_and_float_to_truehd_24_bit() {
 fn replace_leaves_the_source_out_and_checks_the_copy() {
     let Some(t) = tools() else { return };
     let dir = workdir("replace-track");
-    // The fixture with its DTS track a second time.
-    let src = dir.join("two dts.mkv");
-    let first = probe(&t, &fixture()).unwrap();
-    let dts = first.audio_tracks().find(|a| a.codec.contains("DTS")).unwrap().id;
-    // Exit code 1: the warning that the second copy gets a new track UID.
-    let status = Command::new(&t.mkvmerge)
-        .arg("-q")
-        .arg("-o")
-        .arg(&src)
-        .arg(fixture())
-        .args(["-D", "-S", "-B", "-M", "-T", "--no-chapters", "--no-global-tags", "-a", &dts.to_string()])
-        .args(["--default-track-flag", &format!("{dts}:0")])
-        .arg(fixture())
-        .status()
-        .unwrap();
-    assert!(matches!(status.code(), Some(0 | 1)), "mkvmerge: {status}");
-    let info = probe(&t, &src).unwrap();
-    let dts: Vec<u32> = info.audio_tracks().filter(|a| a.codec.contains("DTS")).map(|a| a.id).collect();
-    assert_eq!(dts.len(), 2);
-    assert!(info.track(dts[0]).unwrap().default);
+    let (info, dts) = two_dts(&t, &dir);
 
     let mut plan = Plan::new(&info);
     plan.add(&info, dts[0], Target::Eac3).unwrap();
@@ -788,9 +769,7 @@ fn replace_leaves_the_source_out_and_checks_the_copy() {
     assert!(matches!(plan.validate(&info), Err(Error::Plan(_))));
     plan.default_audio = DefaultAudio::New(0);
     plan.validate(&info).unwrap();
-    // Nothing in place of the second one yet.
     plan.left_out.push(dts[1]);
-    assert!(matches!(plan.validate(&info), Err(Error::Plan(_))));
     plan.add(&info, dts[1], Target::Eac3).unwrap();
     plan.validate(&info).unwrap();
 
@@ -805,4 +784,76 @@ fn replace_leaves_the_source_out_and_checks_the_copy() {
     assert_eq!(audio.iter().filter(|a| a.1).count(), 1);
     assert_eq!(report.copies_checked, Some(info.tracks.len() - 2));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Remove: an audio track (a commentary, say) left out with nothing in its
+/// place. Nothing is encoded; the new file is the source without that track,
+/// every other track checked packet by packet. The default track can only go
+/// once another one is picked, and one audio track must stay.
+#[test]
+fn remove_leaves_a_track_out_with_nothing_added() {
+    let Some(t) = tools() else { return };
+    let dir = workdir("remove-track");
+    let (info, dts) = two_dts(&t, &dir);
+    let audio: Vec<u32> = info.audio_tracks().map(|a| a.id).collect();
+
+    let mut plan = Plan::new(&info);
+    assert!(matches!(plan.validate(&info), Err(Error::Plan(_))));
+    plan.left_out.push(dts[1]);
+    plan.validate(&info).unwrap();
+    // The default track: only with another one picked.
+    plan.left_out.push(dts[0]);
+    assert!(matches!(plan.validate(&info), Err(Error::Plan(_))));
+    if let Some(&other) = audio.iter().find(|id| !plan.left_out.contains(id)) {
+        plan.default_audio = DefaultAudio::Source(other);
+        plan.validate(&info).unwrap();
+    }
+    // Every audio track: never.
+    let mut all = Plan::new(&info);
+    all.left_out = audio.clone();
+    all.default_audio = DefaultAudio::Source(audio[0]);
+    assert!(matches!(all.validate(&info), Err(Error::Plan(_))));
+    all.default_audio = DefaultAudio::Unchanged;
+    assert!(matches!(all.validate(&info), Err(Error::Plan(_))));
+
+    // Remove the second DTS track (not the default) and convert.
+    let mut plan = Plan::new(&info);
+    plan.left_out.push(dts[1]);
+    let options = Options { full_check: true, check_copies: true, ..Options::default() };
+    let report = convert(&t, &info, &plan, &options).unwrap();
+    assert!(report.new_tracks.is_empty());
+    assert_eq!(report.copies_checked, Some(info.tracks.len() - 1));
+    let out = probe(&t, &report.destination).unwrap();
+    assert_eq!(out.tracks.len(), info.tracks.len() - 1);
+    let names = |i: &MediaInfo| i.tracks.iter().filter(|x| x.id != dts[1]).map(|x| x.codec.clone()).collect::<Vec<_>>();
+    assert_eq!(out.tracks.iter().map(|x| x.codec.clone()).collect::<Vec<_>>(), names(&info));
+    assert_eq!(out.audio_tracks().filter(|a| a.codec.contains("DTS")).count(), 1);
+    assert_eq!(out.audio_tracks().filter(|a| a.default).count(), 1);
+    assert!(report.log.contains("Left out: track"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The fixture with its DTS track a second time (not default), as on
+/// "Planes 2"; returns its probe and the two DTS track IDs.
+fn two_dts(t: &Tools, dir: &Path) -> (MediaInfo, Vec<u32>) {
+    let src = dir.join("two dts.mkv");
+    let first = probe(t, &fixture()).unwrap();
+    let dts = first.audio_tracks().find(|a| a.codec.contains("DTS")).unwrap().id;
+    // Exit code 1: the warning that the second copy gets a new track UID.
+    let status = Command::new(&t.mkvmerge)
+        .arg("-q")
+        .arg("-o")
+        .arg(&src)
+        .arg(fixture())
+        .args(["-D", "-S", "-B", "-M", "-T", "--no-chapters", "--no-global-tags", "-a", &dts.to_string()])
+        .args(["--default-track-flag", &format!("{dts}:0")])
+        .arg(fixture())
+        .status()
+        .unwrap();
+    assert!(matches!(status.code(), Some(0 | 1)), "mkvmerge: {status}");
+    let info = probe(t, &src).unwrap();
+    let dts: Vec<u32> = info.audio_tracks().filter(|a| a.codec.contains("DTS")).map(|a| a.id).collect();
+    assert_eq!(dts.len(), 2);
+    assert!(info.track(dts[0]).unwrap().default);
+    (info, dts)
 }

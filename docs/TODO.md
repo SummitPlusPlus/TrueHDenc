@@ -87,6 +87,11 @@ The project's open work. Tick an item off in the same PR that finishes it.
         the DTS decoder's own 5.1 downmix or a BS.775 fold for 6.1 / 7.1, 48 kHz at
         most; sound check plus stored-packet MD5 instead of bit for bit;
       - 32-bit and float PCM give 24-bit TrueHD; Dolby TrueHD sources offer nothing.
+- [x] App 0.3 (Chris's GO 2026-12-14): Remove/Keep on every source audio track, to
+      leave a track (a commentary, say) out with nothing added. Not on tracks with new
+      tracks (Replace) or the last audio track; a removed default passes to the first
+      track that stays. `docs/research/remove-track.md`.
+- [ ] Remove for subtitle tracks too (offered in the 0.3 plan, not asked for yet).
 - [ ] Arc check for app 0.2 (Chris runs `/mnt/project-files/app-020-arc-check/`): DD+
       5.1 at 640, 768 and 1024 kbit/s and 96 kHz TrueHD on his chain. Until then the
       DD+ cells of `docs/CONVERSIONS.md` are checked in FFmpeg only.

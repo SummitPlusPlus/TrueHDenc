@@ -38,9 +38,11 @@ pub struct Plan {
     /// In the order they are added; each lands right after its source track.
     pub new_tracks: Vec<NewTrack>,
     pub default_audio: DefaultAudio,
-    /// Source tracks left out of the new file (the app's Replace): each must
-    /// have a new track made from it, which is then always checked against
-    /// it, whatever `Options::full_check` says (`drop-original-track.md` §4).
+    /// Audio tracks of the source left out of the new file. With a new track
+    /// made from it, that is the app's Replace: the new track is then always
+    /// checked against it, whatever `Options::full_check` says
+    /// (`drop-original-track.md` §4). Without one, the app's Remove: the
+    /// track is simply not copied (`docs/research/remove-track.md`).
     pub left_out: Vec<u32>,
     /// Replace a file that already exists at the destination. The old file
     /// stays until the new one is finished and checked, then the new one
@@ -133,10 +135,15 @@ impl Plan {
         Ok(self.new_tracks.len() - 1)
     }
 
+    /// Whether the job changes anything: new tracks, or tracks left out.
+    pub fn has_changes(&self) -> bool {
+        !self.new_tracks.is_empty() || !self.left_out.is_empty()
+    }
+
     /// Checks the job against the file it was made for.
     pub fn validate(&self, info: &MediaInfo) -> Result<(), Error> {
-        if self.new_tracks.is_empty() {
-            return Err(Error::Plan("No new tracks.".into()));
+        if !self.has_changes() {
+            return Err(Error::Plan("No new tracks and no tracks removed.".into()));
         }
         let mut seen = Vec::new();
         for n in &self.new_tracks {
@@ -153,9 +160,10 @@ impl Plan {
             if info.track(id).map(|t| t.kind) != Some(TrackKind::Audio) {
                 return Err(Error::Plan(format!("Track {id} isn't an audio track.")));
             }
-            if !self.new_tracks.iter().any(|n| n.source == id) {
-                return Err(Error::Plan(format!("Track {id} is left out, but nothing takes its place.")));
-            }
+        }
+        let kept = info.audio_tracks().filter(|t| !self.left_out.contains(&t.id)).count();
+        if info.audio_tracks().next().is_some() && kept + self.new_tracks.len() == 0 {
+            return Err(Error::Plan("Every audio track is removed. Keep at least one.".into()));
         }
         match self.default_audio {
             DefaultAudio::Source(id) if info.track(id).map(|t| t.kind) != Some(TrackKind::Audio) => {

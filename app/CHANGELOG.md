@@ -4,6 +4,19 @@ Each version has a `## x.y.z` section. Merging a pull request that raises the
 version in `app/Cargo.toml` and adds its section here publishes the release
 `app-vx.y.z`; the section becomes the release notes (`docs/CI.md`, Releases).
 
+## 0.3.0
+
+- New: Remove on every audio track. It leaves the track out of the new file
+  without adding anything, for example a commentary you don't want. The row
+  is greyed out and the button changes to Keep, which brings the track back.
+  A file with only removed tracks is just copied into the new file, so it is
+  done in a few minutes, and the check after writing still confirms every
+  other track is unchanged.
+- Remove isn't offered on a track that already has new tracks (use Replace)
+  or on the last audio track left. If you remove the default track, the
+  first audio track that stays becomes the default.
+- A file with nothing to do is skipped as "No changes" (was "No new tracks").
+
 ## 0.2.0
 
 - Each audio track now has a format list, Add and Replace. The list shows

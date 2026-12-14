@@ -116,7 +116,7 @@ impl WhenDone {
 
 /// Whether a file would be converted if the queue started now.
 pub fn is_ready(entry: &Entry) -> bool {
-    matches!(entry.run, Run::Idle | Run::Stopped) && entry.setup().is_some_and(|s| !s.plan.new_tracks.is_empty())
+    matches!(entry.run, Run::Idle | Run::Stopped) && entry.setup().is_some_and(|s| s.plan.has_changes())
 }
 
 /// Whether the Audio tracks pane can change this file: not while it waits in
@@ -268,7 +268,7 @@ pub fn begin(list: &mut FileList) -> usize {
     queued
 }
 
-const NO_NEW_TRACKS: &str = "No new tracks";
+const NO_NEW_TRACKS: &str = "No changes";
 
 /// The next file to convert: the first queued one in list order.
 pub fn next(list: &FileList) -> Option<usize> {
@@ -445,7 +445,7 @@ mod tests {
         assert_eq!(statuses(&l), ["Ready", "No changes", "Ready", "Ready"]);
         assert_eq!(begin(&mut l), 3);
         assert_eq!(statuses(&l), ["Queued", "Skipped", "Queued", "Queued"]);
-        assert_eq!(columns(&l.entries()[1]).detail, "No new tracks");
+        assert_eq!(columns(&l.entries()[1]).detail, "No changes");
 
         let i = next(&l).unwrap();
         assert_eq!(i, 0);
