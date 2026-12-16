@@ -99,6 +99,13 @@ The project's open work. Tick an item off in the same PR that finishes it.
       (the hardest case for E-AC-3); real clips measure 29 to 50 dB. Revisit it with the
       worst seconds of Chris's real films from the logs of app 0.2
       (`docs/research/app-020-add-or-replace.md` §3).
+- [ ] E-AC-3 7.1 (plan 2026-12-16, waits for Chris's GO): Arc check kit with a 7.1
+      speaker-identification clip and DD+ 7.1 at 1024 + 640 and 1024 + 1024 kbit/s, then
+      app 0.4 with FFmpeg PR #21668 as `patches/0002` (drop it when the pin includes it).
+      DD+ Atmos (JOC) not proposed. `docs/research/eac3-71-and-joc.md` §7.
+- [ ] Before any E-AC-3 encoder work: get ETSI TS 102 366 V1.4.1 and TS 103 420 V1.2.1
+      (free PDFs; etsi.org is blocked in cloud sessions, so Chris allows it or uploads them
+      to `research/` in the project files).
 - [ ] Code-signing certificate (optional, costs money): would stop SmartScreen's
       "Windows protected your PC" on first start. Ask Chris before buying one.
 - [ ] When Slint or skia-bindings are updated: check whether rust-skia publishes a
