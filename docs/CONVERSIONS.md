@@ -12,7 +12,7 @@ Last updated: 2026-12-06 (phase 1: stock FFmpeg n9.1, no encoder patch yet; E-AC
 - **TrueHD**: Dolby's lossless codec, bitstreamed by Plex to the Arc Ultra. The stock FFmpeg encoder is experimental and limited to 5.1; 7.1 is what Part 1 of the plan is building.
 - **DD+ (E-AC-3)** (app 0.2, `docs/research/dolby-targets-per-dts-type.md`): Dolby Digital Plus from FFmpeg's encoder, 5.1 at most (no 6.1 / 7.1 in FFmpeg), 48 kHz at most, 640 to 1024 kbit/s (the smallest of 640, 768 and 1024 that is at least the source's bitrate; 1024 for lossless sources; 640 for stereo and mono). The recommended target for lossy DTS. 6.1 and 7.1 DTS are made from the DTS decoder's own 5.1 downmix (`-downmix 5.1(side)`), 6.1 and 7.1 PCM folded to 5.1 by the app (ITU-R BS.775, −4.65 dB so it can't clip); DTS 96/24 from its 48 kHz core; other rates above 48 kHz resampled to 48 kHz.
 - **TrueHD Atmos** (future): TrueHD with an Atmos object presentation (4th substream).
-- **DD+ Atmos** (future): E-AC-3 with Joint Object Coding.
+- **DD+ Atmos** (future): E-AC-3 with Joint Object Coding. Researched 2026-12-16 (`docs/research/eac3-71-and-joc.md`): not proposed, our sources carry no objects and Dolby decoders check a keyed tag before rendering them. E-AC-3 7.1 (core + dependent substream) is possible with an open FFmpeg patch; no mark changed.
 - **AC-3** (app 0.2): Dolby Digital from FFmpeg's encoder at 640 kbit/s (448 for stereo and mono), made the same way as E-AC-3. Offered for older receivers; never recommended.
 
 ## Legend
