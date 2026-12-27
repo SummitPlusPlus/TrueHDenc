@@ -263,3 +263,44 @@ one is free to use was not checked yet) plus Chris listening on his chain.
 Proposed order (each waits for GO): (1) the Arc kit of §7, (2) app 0.4 with
 #21668, (3) block switching, (4) integrated 7.1. JOC stays out for the reasons in §4
 whatever encoder we use.
+
+## 9. Step 1 built: the Arc check kit (2026-12-27)
+
+Chris's GO 2026-12-27 ("Arc kit first"; scope: E-AC-3 7.1, no JOC). Kit in the
+project files, `eac3-71-arc-check/` (zip, result sheet, `checks.json`; not in git:
+excerpts of Chris's discs). Built by `scripts/make-arc-check-eac371.py` with our pin +
+`patches/0001` + PR #21668 (`EXTRA_PATCHES=… scripts/build-ffmpeg-linux.sh`, patch
+SHA-256 `1185ae70…46c8`, head `db430724196a`, unchanged since §2), packed by
+`tools/arc-monitor/make-kit.sh`.
+
+| # | Clip | Why |
+|---|---|---|
+| 1 | DD+ 7.1 from a disc (`sample_7.1_EAC3_DDPlus_384k`, Dolby's encode), untouched | Does the chain play DD+ 7.1 at all? |
+| 2 | TrueHD 7.1 by `thdenc`, DTS-HD MA excerpt | Chain control (played in Arc test 3) |
+| 3 | Our DD+ 7.1 speaker test, 1024 + 640 | Every channel on its speaker; a core-only player puts Lrs/Rrs on Ls/Rs |
+| 4 | Our DD+ 7.1 film, 1024 + 640 (1.66 Mbit/s) | Under Blu-ray's DD+ cap |
+| 5 | Our DD+ 7.1 film, 1024 + 1024 (2.05 Mbit/s) | Over the cap |
+| 6 | Clip 4 with the dependent coded 3/1 like Dolby's | Tells whether acmod matters if 4 fails and 1 plays |
+
+New findings while building it:
+
+- **Dolby's encoder codes the dependent substream as acmod 5 (3/1), FFmpeg's PR as
+  acmod 6 (2/2)**, both with chanmap 0x1a00 and 6 blocks (disc clip: 1876 + 1876
+  frames). Both are legal: the chanmap places the channels. PR #21668 can write the
+  3/1 form too (`pan=4.0|FL=SL|FC=SR|FR=BL|BC=BR`). FFmpeg decodes both to the same
+  PCM; clip 6 asks the Arc.
+- **The disc's 5.1 downmix is turned down 2 dB** (`-downmix 5.1(side)` on the MA
+  clip: every channel × 0.794, surrounds 0.596 × (Ls + Lrs), residual < 2·10⁻⁴). As a
+  core under a 7.1 dependent that would play the fronts 2 dB below the surrounds, so
+  the kit undoes the gain (fronts equal the 7.1's, surrounds 0.75 × (Ls + Lrs), peak
+  0.86 on this clip). App 0.4 must do the same and handle a core that would clip.
+- Checks of every DD+ 7.1 clip (FFmpeg only): mkvmerge 82.0 reads E-AC-3, 8 channels,
+  and stores each frame pair as one block; FFmpeg decodes the MKV track as 7.1 with
+  each channel closest to its own source channel; 1024 + 640: 35 to 42 dB per
+  channel, worst second 29.2 dB; 1024 + 1024: surrounds 47 to 48 dB, worst second
+  29.8 dB (FL, the core's); the core alone matches the 5.1 downmix (41 dB); the
+  speaker test's bursts stand at least 107 dB above every other channel; FFmpeg's
+  spdif packer (mpv's passthrough path) writes no warning and its output read back
+  decodes to the same 7.1 PCM, so both substreams reach the HDMI burst.
+- The pinned mkvmerge (102.0) wasn't run: `mkvtoolnix.download` is blocked in this
+  session; 82.0 (Ubuntu) muxed the kit.
