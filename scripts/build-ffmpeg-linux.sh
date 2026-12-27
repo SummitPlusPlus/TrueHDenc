@@ -2,6 +2,8 @@
 # Build ffmpeg/ffprobe natively on Linux from the pinned submodule, for the test harness.
 # Usage: scripts/build-ffmpeg-linux.sh [build-dir]   (default: build/ffmpeg-linux)
 # Applies patches/*.patch (if any) to a temporary worktree so the submodule stays pristine.
+# EXTRA_PATCHES (space-separated paths) are applied after them: for scratch and
+# kit builds only (e.g. an upstream pull request under test), never for the app.
 # Configure options are shared with the Windows build: scripts/ffmpeg-config.sh.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,6 +16,10 @@ git -C "$ROOT/ffmpeg" worktree add --detach "$SRC" HEAD >/dev/null
 shopt -s nullglob
 for p in "$ROOT"/patches/*.patch; do
   echo "applying $(basename "$p")"
+  git -C "$SRC" apply --index "$p"
+done
+for p in ${EXTRA_PATCHES:-}; do
+  echo "applying extra $(basename "$p")"
   git -C "$SRC" apply --index "$p"
 done
 cd "$SRC"
