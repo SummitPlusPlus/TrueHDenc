@@ -294,13 +294,13 @@ New findings while building it:
   core under a 7.1 dependent that would play the fronts 2 dB below the surrounds, so
   the kit undoes the gain (fronts equal the 7.1's, surrounds 0.75 × (Ls + Lrs), peak
   0.86 on this clip). App 0.4 must do the same and handle a core that would clip.
-- Checks of every DD+ 7.1 clip (FFmpeg only): mkvmerge 82.0 reads E-AC-3, 8 channels,
-  and stores each frame pair as one block; FFmpeg decodes the MKV track as 7.1 with
+- Checks of every DD+ 7.1 clip (FFmpeg only): the pinned mkvmerge 102.0 (Linux
+  AppImage of the app's version) muxed the kit, reads E-AC-3, 8 channels, and stores
+  each frame pair as one block (1024 + 640: 1876 blocks of 6656 bytes = 4096 + 2560); FFmpeg decodes the MKV track as 7.1 with
   each channel closest to its own source channel; 1024 + 640: 35 to 42 dB per
   channel, worst second 29.2 dB; 1024 + 1024: surrounds 47 to 48 dB, worst second
   29.8 dB (FL, the core's); the core alone matches the 5.1 downmix (41 dB); the
   speaker test's bursts stand at least 107 dB above every other channel; FFmpeg's
   spdif packer (mpv's passthrough path) writes no warning and its output read back
   decodes to the same 7.1 PCM, so both substreams reach the HDMI burst.
-- The pinned mkvmerge (102.0) wasn't run: `mkvtoolnix.download` is blocked in this
-  session; 82.0 (Ubuntu) muxed the kit.
+- Ubuntu's mkvmerge 82.0 gives the same result.
