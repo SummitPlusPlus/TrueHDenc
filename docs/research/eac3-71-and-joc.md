@@ -105,7 +105,7 @@ swap). This is FFmpeg's decoder only: no Dolby decoder has seen these streams.
 | Route | What it is | Verdict |
 |---|---|---|
 | [md71](https://github.com/HG3112/md71) (HG3112, LGPL-2.1) | Windows tool: FFmpeg core + its own `ffmpeg_eac371` for the dependent stream + a muxer. "In test phase" | Same idea as #21668 by the same reviewer; #21668 is the version heading upstream |
-| Our own clean-room E-AC-3 encoder in Rust (like `thdenc`) | Full encoder with coupling, SPX, AHT, dependent substreams | Possible (§3) but several phases of work; only pays off if we want better quality per bit than FFmpeg's encoder |
+| Our own clean-room E-AC-3 encoder in Rust (like `thdenc`) | Full encoder with coupling, SPX, AHT, dependent substreams | Dropped 2026-12-27 (§8): improving FFmpeg's encoder by patches gets the same result without starting over |
 | [ICL Forge / AC3Forge](https://github.com/iainchesworthlabs/ac3forge) (C++23, GPL-3) | Clean-room AC-3 / E-AC-3 / JOC / AC-4, 0.x betas, tested on an Onkyo AVR | GPL-3 would force the app under GPL; unstable API |
 | [JOCForge](https://github.com/chyinan/JOCForge) (Rust, Apache-2.0) | E-AC-3 JOC from ADM or speaker PCM; "Flat 7.1 … experimental" | Early; no hardware report |
 | Dolby Encoding Engine, MainConcept DD+ SDK, Plex's EasyAudioEncoder | Licensed encoders | Not redistributable in a free portable zip |
@@ -152,8 +152,9 @@ Why we shouldn't build it:
    so a JOC stream of ours would most likely play as its 5.1 core: worse than E-AC-3
    7.1. Getting past it would mean recovering Dolby's key, which we won't do.
 3. **Core quality.** raress96 also found FFmpeg's E-AC-3 core rejected even with
-   genuine Dolby metadata (FFmpeg does no channel coupling); JOC expects a core
-   coded with coupling.
+   genuine Dolby metadata (their words: FFmpeg "does no channel coupling"; more
+   exactly, FFmpeg has coupling but switches it off on its own at high bitrates,
+   see §8); JOC expects a core coded with coupling.
 
 ## 5. Chris's DD+ Atmos samples (2026-12-16)
 
@@ -227,13 +228,38 @@ about 3 to 4 hours plus CI):
 the Arc would play only the 5.1 core (§4). Revisit only if a source with real
 objects becomes decodable and the protection question changes.
 
-**State-of-the-art option, not recommended now:** our own clean-room E-AC-3
-encoder (`ddpenc`, Rust, like `thdenc`) with coupling, SPX and AHT and integrated
-dependent substreams. Better quality per bit at lower rates, no dependency on an
-unmerged FFmpeg PR. Several phases (rough guess: the size of `thdenc`'s phases A
-to C) and it needs the ETSI PDFs. At 1024 kbit/s and above FFmpeg already reaches
-29 to 49 dB, so the gain would be small for Chris's use.
+**State-of-the-art option:** improve FFmpeg's encoder with our own patches
+(§8), not a new encoder from scratch (Chris, 2026-12-27).
 
 **Cheaper option (labeled as such):** wait for #21668 to merge upstream, then
 move the pin; no patch of our own. Same build effort later, but the date depends
 on FFmpeg's review.
+
+## 8. Improving FFmpeg's encoder instead of writing our own (2026-12-27)
+
+Chris asked (2026-12-27): why start from scratch, when we can take FFmpeg's encoder
+and improve it? Agreed: `thdenc` was written from scratch because FFmpeg's TrueHD
+encoder got the substream layout wrong at the root (`truehd-atmos-survey.md`); its
+E-AC-3 encoder has a sound base (MDCT, exponents, bit allocation, frame packing,
+4,000 lines in `ac3enc*.c` / `eac3enc.c`) and lacks tools, which patches can add.
+They'd live in `patches/` as LGPL C like the rest of the build, and could go
+upstream.
+
+What it lacks, read in the code at our pin `74e4393`:
+
+| Gap | Where | Effect | Patch |
+|---|---|---|---|
+| No block switching: every block is a long block | `ac3enc.c` ~1722: `blksw` always written 0 for AC-3; the E-AC-3 frame never signals short blocks | Pre-echo on sharp transients (drums, gunshots), the classic weakness of this encoder | Transient detector + 256-sample short transform. Largest audible gain |
+| Only one substream | `eac3enc.c`: "stream type = independent", substream id 0 | No 6.1 / 7.1 | PR #21668 (standalone dependent stream), then our own follow-up: 7.1 in, core + dependent out of one encoder, as Almer asked on the PR |
+| Coupling off at our bitrates | `ac3enc.c` `set_bandwidth`: `ac3_coupling_start_tab` gives < 0 at high rates, then `cpl_enabled = 0` in auto mode | None at 1024 kbit/s (coupling saves bits at low rates and costs accuracy) | Leave as is for our rates |
+| No AHT, SPX or enhanced coupling | `eac3enc.c`: "aht enabled = no", "spx enabled = no" | These help at low bitrates (streaming 256 to 640 kbit/s) | Low value for us at 1024+ |
+
+What "our knowledge" covers and what it doesn't: from `thdenc` we know the
+bitstream discipline (frame budgets, strict checking, Arc kits). Lossy encoding is
+judged by ear, so SNR (§2) is not enough to show that a change is better. Each
+patch needs an objective perceptual measure (for example ViSQOL or PEAQ; which
+one is free to use was not checked yet) plus Chris listening on his chain.
+
+Proposed order (each waits for GO): (1) the Arc kit of §7, (2) app 0.4 with
+#21668, (3) block switching, (4) integrated 7.1. JOC stays out for the reasons in §4
+whatever encoder we use.
